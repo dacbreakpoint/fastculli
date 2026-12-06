@@ -1,0 +1,41 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <title>FastCulli app icon</title>
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#F7F2FD"/><stop offset="1" stop-color="#E4D6F7"/></linearGradient>
+    <clipPath id="month1"><rect x="186" y="514" width="104" height="230" rx="40"/></clipPath>
+    <clipPath id="month2"><rect x="314" y="414" width="104" height="330" rx="40"/></clipPath>
+    <clipPath id="month3"><rect x="442" y="354" width="140" height="390" rx="40"/></clipPath>
+    <clipPath id="month4"><rect x="606" y="464" width="104" height="280" rx="40"/></clipPath>
+    <clipPath id="month5"><rect x="734" y="554" width="104" height="190" rx="40"/></clipPath>
+  </defs>
+  <rect width="1024" height="1024" fill="url(#bg)"/>
+  <!-- the Window: five months, each a little photo; the tallest month is the one being culled -->
+  <g clip-path="url(#month1)">
+    <rect x="186" y="514" width="104" height="230" fill="#EADCFB"/>
+    <circle cx="254.64" cy="560" r="15.6" fill="#F0B63A"/>
+    <path d="M176 665.8Q222.4 619.8 300 656.6V754H176Z" fill="#C4A2EE"/>
+  </g>
+  <g clip-path="url(#month2)">
+    <rect x="314" y="414" width="104" height="330" fill="#E0CDF8"/>
+    <circle cx="382.64" cy="472" r="15.6" fill="#F0B63A"/>
+    <path d="M304 631.8Q350.4 565.8 428 618.6V754H304Z" fill="#C4A2EE"/>
+  </g>
+  <g clip-path="url(#month3)">
+    <rect x="442" y="354" width="140" height="390" fill="#A44EED"/>
+    <path d="M432 611.4Q491 533.4 592 595.8V754H432Z" fill="#8636D4"/>
+  </g>
+  <g clip-path="url(#month4)">
+    <rect x="606" y="464" width="104" height="280" fill="#E0CDF8"/>
+    <circle cx="674.64" cy="520" r="15.6" fill="#F0B63A"/>
+    <path d="M596 648.8Q642.4 592.8 720 637.6V754H596Z" fill="#C4A2EE"/>
+  </g>
+  <g clip-path="url(#month5)">
+    <rect x="734" y="554" width="104" height="190" fill="#EADCFB"/>
+    <circle cx="802.64" cy="592" r="15.6" fill="#F0B63A"/>
+    <path d="M724 679.4Q770.4 641.4 848 671.8V754H724Z" fill="#C4A2EE"/>
+  </g>
+  <!-- the heart on the tallest month -->
+  <path d="M0 35C-10 25-50 5-50-18C-50-36-36-48-22-48C-10-48-3-40 0-32C3-40 10-48 22-48C36-48 50-36 50-18C50 5 10 25 0 35Z" fill="#A44EED" transform="rotate(-10 512 258) translate(512 269.44) scale(1.76)"/>
+  <!-- the bracket that frames the Window on Home -->
+  <path d="M180 792Q180 828 216 828H808Q844 828 844 792" fill="none" stroke="#A44EED" stroke-width="34" stroke-linecap="round"/>
+</svg>

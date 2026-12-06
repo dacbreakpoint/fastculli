@@ -1,0 +1,7 @@
+// Copy this file to Config/Local.xcconfig (gitignored) to build for a physical iPhone or iPad.
+//
+// 1. Find your 10-character Team ID in Xcode -> Settings -> Accounts (or developer.apple.com).
+// 2. If you're forking with a free Personal Team, also set a unique bundle identifier.
+
+DEVELOPMENT_TEAM = YOUR_TEAM_ID_HERE
+// FASTCULLI_BUNDLE_ID = com.yourname.fastculli

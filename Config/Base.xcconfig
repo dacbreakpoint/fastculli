@@ -1,0 +1,8 @@
+// Default public build configuration for FastCulli.
+// Forkers: copy Config/Local.xcconfig.example to Config/Local.xcconfig (gitignored)
+// to configure your own Apple Development Team ID and optional bundle identifier.
+
+FASTCULLI_BUNDLE_ID = com.dacbreakpoint.fastculli
+DEVELOPMENT_TEAM =
+
+#include? "Local.xcconfig"

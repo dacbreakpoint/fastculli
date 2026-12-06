@@ -1,0 +1,20 @@
+{
+  "id": "8a1b2c3d-0002-4a5b-8c9d-000000000002",
+  "type": "IMAGE",
+  "ownerId": "6f2b1f6e-2c3b-4f84-9c3d-1a2b3c4d5e6f",
+  "originalFileName": "IMG_0002.JPG",
+  "fileCreatedAt": "2026-09-03T09:01:00.000Z",
+  "fileModifiedAt": "2026-09-03T09:01:00.000Z",
+  "localDateTime": "2026-09-03T11:01:00.000Z",
+  "createdAt": "2026-09-03T18:02:12.002Z",
+  "updatedAt": "2026-09-19T07:30:00.000Z",
+  "isFavorite": true,
+  "isArchived": false,
+  "isTrashed": false,
+  "visibility": "timeline",
+  "width": 3024,
+  "height": 4032,
+  "thumbhash": "2QcSHQRnh493V4dIh4eXh1h4kJUJ",
+  "checksum": "qeOOowuFsrsWxQSlDMPNmOHeJWt=",
+  "livePhotoVideoId": null
+}

@@ -1,0 +1,61 @@
+{
+  "albums": { "total": 0, "count": 0, "items": [], "facets": [] },
+  "assets": {
+    "total": 2,
+    "count": 2,
+    "facets": [],
+    "nextPage": null,
+    "nextCursor": "b2Zmc2V0OjI=",
+    "items": [
+      {
+        "id": "8a1b2c3d-0001-4a5b-8c9d-000000000001",
+        "type": "IMAGE",
+        "originalMimeType": "image/heic",
+        "deviceAssetId": "IMG_0001.HEIC",
+        "ownerId": "6f2b1f6e-2c3b-4f84-9c3d-1a2b3c4d5e6f",
+        "originalFileName": "IMG_0001.HEIC",
+        "fileCreatedAt": "2026-09-03T08:15:22.000Z",
+        "fileModifiedAt": "2026-09-03T08:15:22.000Z",
+        "localDateTime": "2026-09-03T10:15:22.000Z",
+        "createdAt": "2026-09-03T18:02:11.441Z",
+        "updatedAt": "2026-09-11T20:44:02.119Z",
+        "isFavorite": false,
+        "isArchived": false,
+        "isTrashed": false,
+        "visibility": "timeline",
+        "width": 4032,
+        "height": 3024,
+        "duration": "0:00:00.00000",
+        "thumbhash": "1QcSHQRnh493V4dIh4eXh1h4kJUI",
+        "checksum": "pdNMnwtErqrVwPRkCLOMlNGdIVs=",
+        "livePhotoVideoId": null,
+        "people": [],
+        "tags": []
+      },
+      {
+        "id": "8a1b2c3d-0002-4a5b-8c9d-000000000002",
+        "type": "IMAGE",
+        "originalMimeType": "image/jpeg",
+        "ownerId": "6f2b1f6e-2c3b-4f84-9c3d-1a2b3c4d5e6f",
+        "originalFileName": "IMG_0002.JPG",
+        "fileCreatedAt": "2026-09-03T09:01:00.000Z",
+        "fileModifiedAt": "2026-09-03T09:01:00.000Z",
+        "localDateTime": "2026-09-03T11:01:00.000Z",
+        "createdAt": "2026-09-03T18:02:12.002Z",
+        "updatedAt": "2026-09-03T18:02:12.002Z",
+        "isFavorite": true,
+        "isArchived": false,
+        "isTrashed": false,
+        "visibility": "timeline",
+        "width": 3024,
+        "height": 4032,
+        "duration": "0:00:00.00000",
+        "thumbhash": "2QcSHQRnh493V4dIh4eXh1h4kJUJ",
+        "checksum": "qeOOowuFsrsWxQSlDMPNmOHeJWt=",
+        "livePhotoVideoId": null,
+        "people": [],
+        "tags": []
+      }
+    ]
+  }
+}

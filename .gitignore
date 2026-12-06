@@ -1,0 +1,11 @@
+.DS_Store
+node_modules/
+*.xcodeproj/
+*.xcworkspace/
+DerivedData/
+.build/
+.derived/
+.design-iterations/
+.scratch/
+.claude/
+Config/Local.xcconfig

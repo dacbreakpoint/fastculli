@@ -1,0 +1,76 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  secrets:
+    name: Secret Scan
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Scan for secrets with gitleaks
+        uses: gitleaks/gitleaks-action@v2
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+  verify:
+    name: Safety Check, Build & Tests
+    runs-on: macos-26
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Check Immich non-destructive safety invariant
+        run: ./Scripts/check-forbidden-endpoints.sh
+
+      - name: Install XcodeGen
+        run: brew install xcodegen
+
+      - name: Generate Xcode project
+        run: xcodegen generate
+
+      - name: Select simulator destination
+        id: sim
+        run: |
+          UDID=$(xcrun simctl list devices available -j | python3 -c '
+          import json, sys
+          data = json.load(sys.stdin)["devices"]
+          candidates = [
+              (runtime, d)
+              for runtime, devs in data.items()
+              if "iOS" in runtime
+              for d in devs
+              if d.get("isAvailable") and "iPhone" in d.get("name", "")
+          ]
+          candidates.sort(key=lambda pair: (pair[0], pair[1]["name"]), reverse=True)
+          print(candidates[0][1]["udid"] if candidates else "")
+          ')
+          if [ -z "$UDID" ]; then
+            echo "No available iPhone simulator found" >&2
+            exit 1
+          fi
+          echo "udid=$UDID" >> "$GITHUB_OUTPUT"
+          echo "Selected simulator UDID: $UDID"
+
+      - name: Run PureTests and EngineTests
+        run: |
+          xcodebuild -scheme FastCulli \
+            -destination "platform=iOS Simulator,id=${{ steps.sim.outputs.udid }}" \
+            -derivedDataPath .derived \
+            -only-testing:PureTests \
+            -only-testing:EngineTests \
+            CODE_SIGNING_ALLOWED=NO \
+            test
