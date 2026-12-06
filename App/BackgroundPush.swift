@@ -32,13 +32,17 @@ final class BackgroundPush {
     func register() {
         guard !registered else { return }
         registered = true
-        BGTaskScheduler.shared.register(forTaskWithIdentifier: Self.taskIdentifier, using: nil) { [weak self] task in
-            guard let refresh = task as? BGAppRefreshTask else {
-                task.setTaskCompleted(success: false)
-                return
-            }
-            Task { @MainActor in
-                await self?.handle(refresh)
+        // The handler is main-actor code (this class is @MainActor), so iOS must call it on the
+        // main queue. With `using: nil` it runs on a background queue and Swift 6 traps.
+        BGTaskScheduler.shared.register(forTaskWithIdentifier: Self.taskIdentifier, using: .main) { [weak self] task in
+            MainActor.assumeIsolated {
+                guard let refresh = task as? BGAppRefreshTask else {
+                    task.setTaskCompleted(success: false)
+                    return
+                }
+                Task { @MainActor in
+                    await self?.handle(refresh)
+                }
             }
         }
     }
