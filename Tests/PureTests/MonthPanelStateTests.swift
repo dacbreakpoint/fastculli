@@ -358,6 +358,12 @@ final class MonthPanelStateTests: XCTestCase {
         XCTAssertTrue(state.asksForSomething)
     }
 
+    /// The user's report: Immich opened on December although December had no photos at all.
+    func testAMonthTheServerHasNoPhotosForAsksForNothing() {
+        let empty = state(nil, count: MonthCount(month: august, serverCount: 0, favouriteCount: 0, countedAt: .distantPast))
+        XCTAssertFalse(empty.asksForSomething, "a download of nothing is not something to do")
+    }
+
     func testAMonthWaitingOnAPushIsNotGoneEither() {
         let state = state(
             summary(august, serverCount: 300, assetCount: 300, local: 0, reviewed: 300, favourites: 4, pending: 2)

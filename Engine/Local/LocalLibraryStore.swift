@@ -9,6 +9,7 @@ struct LocalScopeRecord: Codable, Sendable, Hashable, FetchableRecord, Persistab
     var month: String
     var cursorIndex: Int
     var markedDoneAt: Date?
+    var cursorAssetId: String? = nil
 }
 
 struct LocalPhotoStateRecord: Codable, Sendable, Hashable, FetchableRecord, PersistableRecord {
@@ -245,17 +246,20 @@ struct LocalLibraryStore: Sendable {
             .map { Self.makeRow(asset: $0, state: stateById[$0.id], immichReviewedAt: immichLookup?.reviewedAt(for: $0)) }
     }
 
-    func cursorIndex(for month: MonthKey) async -> Int {
-        (try? await database.writer.read { db in
-            try LocalScopeRecord.fetchOne(db, key: month.string)?.cursorIndex ?? 0
-        }) ?? 0
+    func savedCursor(for month: MonthKey) async -> SavedCursor {
+        let record = try? await database.writer.read { db in
+            try LocalScopeRecord.fetchOne(db, key: month.string)
+        }
+        guard let record else { return .none }
+        return SavedCursor(photoId: record.cursorAssetId, index: record.cursorIndex)
     }
 
-    func saveCursorIndex(_ index: Int, for month: MonthKey) async {
+    func saveCursor(_ cursor: SavedCursor, for month: MonthKey) async {
         try? await database.writer.write { db in
             var record = try LocalScopeRecord.fetchOne(db, key: month.string)
                 ?? LocalScopeRecord(month: month.string, cursorIndex: 0, markedDoneAt: nil)
-            record.cursorIndex = max(0, index)
+            record.cursorIndex = max(0, cursor.index)
+            record.cursorAssetId = cursor.photoId
             try record.save(db)
         }
     }
@@ -477,7 +481,16 @@ struct LocalLibraryStore: Sendable {
     func deleteFlaggedAssets(ids: [String]? = nil) async throws -> Int {
         let targetIds: [String]
         if let ids {
-            targetIds = ids
+            // Only ever photos marked for deletion, whoever asks: a list of ids is a subset of
+            // the deletion queue, never a way around it.
+            let wanted = Set(ids)
+            let flagged = try await database.writer.read { db in
+                try LocalPhotoStateRecord
+                    .filter(Column("flaggedForDeletion") == true)
+                    .fetchAll(db)
+                    .map(\.assetId)
+            }
+            targetIds = flagged.filter { wanted.contains($0) }
         } else {
             let snap = try await snapshot()
             targetIds = snap.flaggedForDeletion.map(\.id)

@@ -7,7 +7,8 @@ struct LocalMonthPanel: View {
     let summary: LocalMonthSummary?
     var showsGrid = true
 
-    var onCull: () -> Void
+    /// Straight into culling: where the month was left, or from its first photo.
+    var onCull: (MonthStart) -> Void
     var onGrid: () -> Void
     var onMarkDone: () -> Void
     var onReopen: () -> Void
@@ -54,7 +55,9 @@ struct LocalMonthPanel: View {
             }
 
             buttonRow {
-                Button(primaryTitle, action: onCull)
+                Button(primaryTitle) {
+                    onCull(left == 0 && reviewed > 0 ? .fromBeginning : .continuing)
+                }
                     .buttonStyle(PrimaryButtonStyle())
                     .disabled(total == 0)
                     .accessibilityIdentifier("local.primary")
@@ -67,6 +70,16 @@ struct LocalMonthPanel: View {
                 }
             }
             .padding(.top, 16)
+
+            if reviewed > 0, left > 0 {
+                Button("Start from the beginning") { onCull(.fromBeginning) }
+                    .buttonStyle(.plain)
+                    .scaledFont(13, weight: .semibold)
+                    .foregroundStyle(Theme.violetInk)
+                    .frame(maxWidth: .infinity, minHeight: 32)
+                    .padding(.top, 6)
+                    .accessibilityIdentifier("local.fromStart")
+            }
 
             if let note = footerNote {
                 Text(note)
@@ -242,7 +255,7 @@ struct LocalMonthPanel: View {
 
     private var footerNote: String? {
         guard total > 0, !hasFlaggedDeletion else { return nil }
-        return "Swipe down while culling to mark a photo for deletion."
+        return "Swipe up while culling to mark a photo for deletion."
     }
 
     private var accessibilitySentence: String {

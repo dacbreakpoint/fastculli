@@ -1,10 +1,12 @@
 import Foundation
 
-/// All / Unreviewed / Favourites only. The filter also decides the order the viewer is handed.
+/// The month's piles: all, not looked at, hearted, passed and (Local) marked for deletion. The
+/// filter also decides the order the viewer is handed.
 enum GridFilter: String, Sendable, CaseIterable, Identifiable {
     case all
     case unreviewed
     case favourites
+    case passed
     case toDelete
 
     var id: String { rawValue }
@@ -14,6 +16,7 @@ enum GridFilter: String, Sendable, CaseIterable, Identifiable {
         case .all: return "All"
         case .unreviewed: return "Unreviewed"
         case .favourites: return "Favourites"
+        case .passed: return "Passed"
         case .toDelete: return "To delete"
         }
     }
@@ -23,12 +26,15 @@ enum GridFilter: String, Sendable, CaseIterable, Identifiable {
         case .all: return true
         case .unreviewed: return !photo.isReviewed
         case .favourites: return photo.isFavourite
+        case .passed: return MonthOverview.group(of: photo) == .passed
         case .toDelete: return photo.flaggedForDeletion
         }
     }
 
     static func filters(for source: PhotoSource) -> [GridFilter] {
-        source.allowsDeletion ? [.all, .unreviewed, .favourites, .toDelete] : [.all, .unreviewed, .favourites]
+        source.allowsDeletion
+            ? [.all, .unreviewed, .favourites, .passed, .toDelete]
+            : [.all, .unreviewed, .favourites, .passed]
     }
 }
 
@@ -109,5 +115,26 @@ enum GridGrouping {
     static func clampColumns(_ columns: Int, regularWidth: Bool) -> Int {
         let range = columnRange(regularWidth: regularWidth)
         return min(max(columns, range.lowerBound), range.upperBound)
+    }
+}
+
+/// The months the Grid's strip offers: the one on screen and its neighbours, not every month the
+/// library ever had. One old photo from 1998 would otherwise stretch the strip over decades of
+/// months nobody is going to hop to from here; Home's ribbon is where the whole library lives.
+enum MonthNeighbours {
+    /// Up to `each` months on either side of `month`, from `months` (oldest first). When one side
+    /// runs out the other may give more, so the strip keeps its length near either end.
+    static func around<Element>(
+        _ month: MonthKey,
+        in months: [Element],
+        each: Int = 6,
+        key: (Element) -> MonthKey
+    ) -> [Element] {
+        guard let at = months.firstIndex(where: { key($0) == month }) else {
+            return Array(months.suffix(each * 2 + 1))
+        }
+        let before = min(at, max(each, each * 2 - (months.count - 1 - at)))
+        let after = min(months.count - 1 - at, each * 2 - before)
+        return Array(months[(at - before)...(at + after)])
     }
 }

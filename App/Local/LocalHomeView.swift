@@ -15,6 +15,7 @@ struct LocalHomeView: View {
     @Environment(AppEnvironment.self) private var environment
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.openMonth) private var openMonth
 
     @State private var showingImmichHeartSync = false
     private let barHeight: CGFloat = 170
@@ -96,7 +97,7 @@ struct LocalHomeView: View {
                 LocalMonthPanel(
                     month: model.selectedMonth,
                     summary: model.summary(for: model.selectedMonth),
-                    onCull: { onNavigate(.cullMonth(model.selectedMonth)) },
+                    onCull: { openMonth(model.selectedMonth, source: .local, from: $0) },
                     onGrid: { onNavigate(.grid(model.selectedMonth)) },
                     onMarkDone: { Task { await model.markDone(model.selectedMonth) } },
                     onReopen: { Task { await model.reopen(model.selectedMonth) } },

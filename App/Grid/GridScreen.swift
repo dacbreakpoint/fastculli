@@ -23,6 +23,11 @@ struct GridScreen: View {
 
     @State private var model: GridViewModel?
     @State private var viewer: ViewerRequest?
+    /// Where each visible thumbnail sits, for the long-press slide to find the one under the finger.
+    @State private var cellFrames: [String: CGRect] = [:]
+    @State private var holdingToSelect = false
+    /// Counts holds, so the delayed reset of one hold cannot cut short the next.
+    @State private var holdNumber = 0
     @State private var sharePayload: PhotoSharePayload?
     @State private var preparingShare = false
 
@@ -41,6 +46,7 @@ struct GridScreen: View {
         }
         .background(Theme.paper.ignoresSafeArea())
         .navigationBarBackButtonHidden(!isDetailRoot)
+        .keepsSwipeBack()
         .navigationBarTitleDisplayMode(.inline)
         .toolbarBackground(Theme.paper, for: .navigationBar)
         .toolbarBackground(.visible, for: .navigationBar)
@@ -56,6 +62,12 @@ struct GridScreen: View {
             PhotoShareSheet(items: payload.items)
                 .preferredColorScheme(environment.settings.appearance.colorScheme)
                 .ignoresSafeArea()
+        }
+        .onChange(of: model?.order.map(\.id)) { _, order in
+            // Photos that left the grid (a filter, Keep, another month) must not be found under a
+            // finger where they used to be; cells still on screen report their new frames.
+            let shown = Set(order ?? [])
+            cellFrames = cellFrames.filter { shown.contains($0.key) }
         }
         .onChange(of: viewer) { _, request in
             // Coming back from the viewer: pick up the verdicts and the looked-at marks it made.
@@ -155,7 +167,8 @@ struct GridScreen: View {
                     let activeFill = filter == .toDelete ? Theme.conflict : Theme.primaryFill
                     Button {
                         withAnimation(.easeInOut(duration: 0.16)) {
-                            model.filter = filter
+                            // Tapping the filter that is on turns it off again.
+                            model.filter = active ? .all : filter
                         }
                     } label: {
                         HStack(spacing: 5) {
@@ -191,25 +204,19 @@ struct GridScreen: View {
         .accessibilityIdentifier("grid.filter")
     }
 
+    /// Columns change with a pinch, as in Photos; the one layout choice left is the cell shape.
     private func layoutMenu(_ model: GridViewModel) -> some View {
-        @Bindable var settings = environment.settings
-
-        return Menu {
-            Picker("Columns", selection: Binding(
-                get: { model.columns(regularWidth: regularWidth) },
-                set: { model.setColumns($0, regularWidth: regularWidth) }
-            )) {
-                ForEach(Array(GridGrouping.columnRange(regularWidth: regularWidth)), id: \.self) { count in
-                    Text("\(count) columns").tag(count)
-                }
+        let square = environment.settings.squareCells
+        return Button {
+            withAnimation(.easeInOut(duration: 0.2)) {
+                environment.settings.squareCells.toggle()
             }
-            Toggle("Square cells", isOn: $settings.squareCells)
         } label: {
-            Image(systemName: "square.grid.2x2")
+            Image(systemName: square ? "square.grid.3x3" : "rectangle.grid.3x2")
                 .scaledFont(15, weight: .regular)
                 .foregroundStyle(Theme.violet)
         }
-        .accessibilityLabel("Layout")
+        .accessibilityLabel(square ? "Show whole photos" : "Show square photos")
         .accessibilityIdentifier("grid.layout")
     }
 
@@ -313,26 +320,17 @@ struct GridScreen: View {
                                         pixels: cellWidth * 2,
                                         selectionState: model.isSelecting ? (isSelected ? .selected : .unselected) : .none
                                     )
+                                    .selectionFrame(photo.id, in: Self.gridSpace, into: $cellFrames)
                                     .onTapGesture {
+                                        // The end of a hold is not a tap.
+                                        guard !holdingToSelect else { return }
                                         if model.isSelecting {
                                             model.toggleSelection(photo.id)
                                         } else {
-                                            viewer = ViewerRequest(order: model.order, startAt: photo.id, mode: .browse)
-                                        }
-                                    }
-                                    .contextMenu {
-                                        if !model.isSelecting {
-                                            PhotoMenu(
-                                                photo: photo,
-                                                toggle: { Task { await model.toggleFavourite(photo) } },
-                                                toggleDelete: source.allowsDeletion
-                                                    ? { Task { await model.toggleFlagForDeletion(photo) } }
-                                                    : nil,
-                                                share: { Task { await sharePhotos([photo], using: model) } },
-                                                select: { model.enterSelectionMode(selecting: photo.id) },
-                                                open: {
-                                                    viewer = ViewerRequest(order: model.order, startAt: photo.id, mode: .browse)
-                                                }
+                                            // A culling app: the photo you tap is where culling
+                                            // picks up, with the zones shown for a moment.
+                                            viewer = ViewerRequest(
+                                                order: model.order, startAt: photo.id, mode: .cull, hint: .pickedPhoto
                                             )
                                         }
                                     }
@@ -343,14 +341,54 @@ struct GridScreen: View {
                         }
                     }
                 }
+                .background {
+                    HoldToSelect(
+                        onBegan: { location in
+                            guard let id = photoId(at: location) else { return }
+                            holdNumber += 1
+                            holdingToSelect = true
+                            model.beginDragSelection(at: id)
+                        },
+                        onChanged: { location in
+                            guard holdingToSelect else { return }
+                            model.extendDragSelection(over: photoId(at: location))
+                        },
+                        onEnded: {
+                            model.endDragSelection()
+                            // Keep the flag a moment, so the lift that ends the hold is not
+                            // also taken as a tap on the photo under the finger.
+                            let ended = holdNumber
+                            Task { @MainActor in
+                                try? await Task.sleep(for: .milliseconds(300))
+                                if holdNumber == ended { holdingToSelect = false }
+                            }
+                        },
+                        onPinchStep: { step in
+                            // Spread for bigger photos (fewer columns), pinch for more of them.
+                            withAnimation(.spring(duration: 0.3)) {
+                                model.setColumns(count - step, regularWidth: regularWidth)
+                            }
+                        }
+                    )
+                }
+                .coordinateSpace(.named(Self.gridSpace))
                 .padding(.horizontal, 16)
                 .padding(.top, 2)
                 .padding(.bottom, 92)
             }
             .scrollIndicators(.hidden)
+            .sensoryFeedback(.selection, trigger: model.selectedCount) { _, _ in model.isSelecting }
             .refreshable { await model.reload() }
         }
         .overlay(alignment: .bottom) { bottomBar(model) }
+    }
+
+    private static let gridSpace = "gridCells"
+
+    /// The thumbnail under a point of the grid, if it is on one.
+    private func photoId(at location: CGPoint) -> String? {
+        guard let model else { return nil }
+        return PhotoHit.id(at: location, frames: cellFrames, order: model.order.map(\.id))
     }
 
     /// The filtered count is the promise the button makes, so it starts the Session on exactly the
@@ -363,10 +401,10 @@ struct GridScreen: View {
                 selectionActionBar(model)
             } else {
                 switch model.filter {
-                case .all:
+                case .all, .passed:
                     hint(source.allowsDeletion
-                         ? "Tap a photo to look at it. Long-press to heart, share, or mark for deletion."
-                         : "Tap a photo to look at it. Long-press to heart or share.")
+                         ? "Tap a photo to cull from it. Long-press to select, then heart, share or mark for deletion."
+                         : "Tap a photo to cull from it. Long-press to select, then heart or share.")
                 case .favourites:
                     hint(source == .local
                          ? "Gold = already in Photos. Violet = waits to be saved."
@@ -548,6 +586,7 @@ struct GridScreen: View {
             switch model.filter {
             case .favourites: return "No hearts in this month yet"
             case .toDelete: return "Nothing marked for deletion in this month"
+            case .passed: return "Nothing passed in this month yet"
             default: return "Every photo here has been looked at"
             }
         }()
@@ -573,6 +612,7 @@ private struct ViewerRequest: Identifiable, Equatable {
     var order: [PhotoRow]
     var startAt: String
     var mode: ViewerMode
+    var hint: CullStartHint = .none
 
     var id: String { "\(mode)-\(startAt)" }
 }
@@ -604,7 +644,8 @@ private struct PhotoViewer: View {
             mode: mode,
             source: source,
             onCurrentChange: { currentId = $0 },
-            onOpenDeleteReview: onOpenDeleteReview
+            onOpenDeleteReview: onOpenDeleteReview,
+            startHint: request.hint
         )
             // The mode decides what a tap means, so flipping it starts the viewer over as a Session.
             .id(mode)
@@ -648,71 +689,6 @@ private struct DayHeader: View {
         .padding(.bottom, 1)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(Theme.paper)
-    }
-}
-
-/// Long-press a thumbnail to change its heart without opening it. The wording comes from the same
-/// table the viewer uses, so the menu can never promise something else.
-private struct PhotoMenu: View {
-    let photo: PhotoRow
-    var toggle: () -> Void
-    var toggleDelete: (() -> Void)? = nil
-    var share: () -> Void
-    var select: () -> Void
-    var open: () -> Void
-
-    var body: some View {
-        Button(action: toggle) {
-            Label(title, systemImage: symbol)
-        }
-        .accessibilityIdentifier("grid.toggleFavourite.\(photo.id)")
-
-        if let toggleDelete {
-            Button(role: photo.flaggedForDeletion ? nil : .destructive, action: toggleDelete) {
-                Label(
-                    photo.flaggedForDeletion ? "Keep photo (unmark deletion)" : "Mark for deletion",
-                    systemImage: photo.flaggedForDeletion ? "arrow.uturn.backward" : "trash"
-                )
-            }
-            .accessibilityIdentifier("grid.toggleDelete.\(photo.id)")
-        }
-
-        Button(action: share) {
-            Label("Share", systemImage: "square.and.arrow.up")
-        }
-        .accessibilityIdentifier("grid.share.\(photo.id)")
-
-        Button(action: select) {
-            Label("Select", systemImage: "checkmark.circle")
-        }
-        .accessibilityIdentifier("grid.selectPhoto.\(photo.id)")
-
-        Button(action: open) {
-            Label("Open", systemImage: "arrow.up.left.and.arrow.down.right")
-        }
-    }
-
-    private var outcome: FavouriteToggle.Outcome {
-        FavouriteToggle.outcome(verdict: photo.verdictValue, serverFavourite: photo.serverFavorite)
-    }
-
-    private var title: String {
-        switch outcome {
-        case .clear:
-            return photo.verdictValue == .favourite ? "Undo this favourite" : "Put the favourite back"
-        case .set(.favourite):
-            return "Favourite"
-        case .set(.notFavourite):
-            return "Remove favourite"
-        }
-    }
-
-    private var symbol: String {
-        switch outcome {
-        case .clear: return "arrow.uturn.backward"
-        case .set(.favourite): return "heart"
-        case .set(.notFavourite): return "heart.slash"
-        }
     }
 }
 

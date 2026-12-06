@@ -496,7 +496,12 @@ enum MonthPanelState: Equatable {
     /// looks for.
     var asksForSomething: Bool {
         switch self {
-        case .notLocal, .paused, .fresh, .inProgress, .donePending, .doneLocal, .downloading, .waiting, .counting:
+        case .notLocal(let serverCount, _, _, _):
+            // A month the server has no photos for offers a download of nothing.
+            return serverCount > 0
+        case .waiting(_, let total, _, _):
+            return total > 0
+        case .paused, .fresh, .inProgress, .donePending, .doneLocal, .downloading, .counting:
             return true
         case .uncounted, .gone, .picking:
             return false
@@ -583,6 +588,8 @@ struct MonthPanel: View {
     var showsGrid = true
 
     var onPrimary: () -> Void
+    /// Part way through: culling from the month's first photo instead of where it was left.
+    var onStartOver: (() -> Void)? = nil
     var onGrid: () -> Void
     var onPause: () -> Void
     var onClearPicks: () -> Void = {}
@@ -654,6 +661,16 @@ struct MonthPanel: View {
                 }
             }
             .padding(.top, 16)
+
+            if case .inProgress = state, let onStartOver {
+                Button("Start from the beginning", action: onStartOver)
+                    .buttonStyle(.plain)
+                    .scaledFont(13, weight: .semibold)
+                    .foregroundStyle(Theme.violetInk)
+                    .frame(maxWidth: .infinity, minHeight: 32)
+                    .padding(.top, 6)
+                    .accessibilityIdentifier("home.fromStart")
+            }
 
             tertiary
         }

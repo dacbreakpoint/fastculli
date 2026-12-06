@@ -16,6 +16,8 @@ struct LocalDeleteReviewView: View {
     @State private var inspectPhoto: PhotoRow?
     @State private var deletedCount: Int?
     @State private var confirmingKeepAll = false
+    @State private var selection = PhotoSelection()
+    @State private var cellFrames: [String: CGRect] = [:]
 
     private var columns: Int { sizeClass == .regular ? 5 : 3 }
     private var photos: [PhotoRow] { model.snapshot.flaggedForDeletion }
@@ -34,8 +36,18 @@ struct LocalDeleteReviewView: View {
             }
         }
         .background(Theme.paper.ignoresSafeArea())
-        .navigationTitle("To delete")
+        .navigationTitle(selection.isSelecting ? "\(selection.count) selected" : "To delete")
         .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            if selection.isSelecting {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button("Done") { selection.clear() }
+                        .fontWeight(.semibold)
+                        .accessibilityIdentifier("local.deleteReview.selectDone")
+                }
+            }
+        }
+        .onChange(of: photos.map(\.id)) { _, order in selection.keep(only: order) }
         .toolbarBackground(Theme.paper, for: .navigationBar)
         .toolbarBackground(.visible, for: .navigationBar)
         .safeAreaInset(edge: .bottom) {
@@ -100,7 +112,7 @@ struct LocalDeleteReviewView: View {
 
     private var subtitle: String {
         let sizeNote = bytes > 0 ? "About \(ByteText.short(bytes)) · " : ""
-        return "\(sizeNote)Tap any photo to inspect it, or tap Keep to take it out of this list. Deleted photos move to Recently Deleted for 30 days."
+        return "\(sizeNote)Tap a photo to look at it, or hold to select several. Deleted photos move to Recently Deleted for 30 days."
     }
 
     private var grid: some View {
@@ -112,17 +124,76 @@ struct LocalDeleteReviewView: View {
                 ForEach(photos) { photo in
                     DeletionPreviewCell(
                         photo: photo,
-                        onInspect: { inspectPhoto = photo },
+                        selecting: selection.isSelecting,
+                        selected: selection.contains(photo.id),
+                        onInspect: {
+                            guard !selection.holding else { return }
+                            if selection.isSelecting {
+                                selection.toggle(photo.id)
+                            } else {
+                                inspectPhoto = photo
+                            }
+                        },
                         onKeep: { Task { await model.unflagForDeletion(photo.id) } }
                     )
+                    .selectionFrame(photo.id, in: "deleteReview", into: $cellFrames)
                 }
             }
+            .holdToSelect(selection, order: photos.map(\.id), frames: cellFrames, space: "deleteReview")
             .padding(.horizontal, 16)
             .padding(.bottom, 20)
         }
     }
 
+    @ViewBuilder
     private var bottomActions: some View {
+        if selection.isSelecting {
+            selectionActions
+        } else {
+            allActions
+        }
+    }
+
+    /// With photos selected: delete just those, or keep just those.
+    private var selectionActions: some View {
+        HStack(spacing: 10) {
+            Button {
+                let ids = Array(selection.ids)
+                Task {
+                    await model.setFlaggedForDeletion(false, ids: ids)
+                    selection.clear()
+                }
+            } label: {
+                Label("Keep \(selection.count)", systemImage: "arrow.uturn.backward")
+                    .frame(maxWidth: .infinity)
+            }
+            .buttonStyle(SecondaryButtonStyle())
+            .accessibilityIdentifier("local.deleteReview.keepSelected")
+
+            Button {
+                let ids = Array(selection.ids)
+                Task {
+                    let count = await model.deleteAllFlagged(ids: ids)
+                    selection.clear()
+                    if count > 0, photos.isEmpty { deletedCount = count }
+                }
+            } label: {
+                Label("Delete \(selection.count)", systemImage: "trash.fill")
+                    .scaledFont(15, weight: .semibold)
+                    .foregroundStyle(.white)
+                    .frame(maxWidth: .infinity, minHeight: Theme.buttonHeight)
+                    .background(Theme.conflict, in: RoundedRectangle(cornerRadius: Theme.buttonRadius))
+            }
+            .buttonStyle(.plain)
+            .disabled(model.deletingPhotos)
+            .accessibilityIdentifier("local.deleteReview.deleteSelected")
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 12)
+        .background(Theme.paper.shadow(color: Theme.ink.opacity(0.06), radius: 6, y: -2))
+    }
+
+    private var allActions: some View {
         VStack(spacing: 8) {
             Button {
                 Task {
@@ -193,7 +264,7 @@ struct LocalDeleteReviewView: View {
                     .foregroundStyle(Theme.muted)
                     .multilineTextAlignment(.center)
             } else {
-                Text("Swipe down on any photo while culling in the Local tab to stage it here for review.")
+                Text("Swipe up on any photo while culling in the Local tab to stage it here for review.")
                     .scaledFont(14)
                     .foregroundStyle(Theme.muted)
                     .multilineTextAlignment(.center)
@@ -214,6 +285,8 @@ struct LocalDeleteReviewView: View {
 /// "Keep" button in the corner so you can rescue keepers without leaving the review grid.
 private struct DeletionPreviewCell: View {
     let photo: PhotoRow
+    var selecting = false
+    var selected = false
     var onInspect: () -> Void
     var onKeep: () -> Void
 
@@ -238,17 +311,21 @@ private struct DeletionPreviewCell: View {
             .contentShape(Rectangle())
             .onTapGesture(perform: onInspect)
             .overlay(alignment: .topTrailing) {
-                Button(action: onKeep) {
-                    Image(systemName: "arrow.uturn.backward")
-                        .font(.system(size: 12, weight: .bold))
-                        .foregroundStyle(.white)
-                        .frame(width: 28, height: 28)
-                        .background(.black.opacity(0.72), in: Circle())
+                if selecting {
+                    SelectionMark(selected: selected)
+                } else {
+                    Button(action: onKeep) {
+                        Image(systemName: "arrow.uturn.backward")
+                            .font(.system(size: 12, weight: .bold))
+                            .foregroundStyle(.white)
+                            .frame(width: 28, height: 28)
+                            .background(.black.opacity(0.72), in: Circle())
+                    }
+                    .buttonStyle(.plain)
+                    .padding(5)
+                    .accessibilityLabel("Keep photo")
+                    .accessibilityIdentifier("local.deleteReview.keep.\(photo.id)")
                 }
-                .buttonStyle(.plain)
-                .padding(5)
-                .accessibilityLabel("Keep photo")
-                .accessibilityIdentifier("local.deleteReview.keep.\(photo.id)")
             }
             .overlay(alignment: .bottomLeading) {
                 Text(MonthText.short(photo.month))
@@ -259,10 +336,6 @@ private struct DeletionPreviewCell: View {
                     .background(.black.opacity(0.55), in: Capsule())
                     .padding(5)
                     .allowsHitTesting(false)
-            }
-            .contextMenu {
-                Button("Keep photo", systemImage: "arrow.uturn.backward", action: onKeep)
-                Button("Inspect", systemImage: "arrow.up.left.and.arrow.down.right", action: onInspect)
             }
             .accessibilityElement(children: .contain)
             .accessibilityIdentifier("local.deleteReview.cell.\(photo.id)")

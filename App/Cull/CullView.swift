@@ -9,6 +9,21 @@ enum ViewerMode: Sendable, Equatable {
     case browse
 }
 
+/// What the viewer says as it opens, so you know where you are without reading a sentence.
+enum CullStartHint: Sendable, Equatable {
+    case none
+    /// Culling from a photo picked in the Grid: a note at the top says which photo of how many,
+    /// the same way Continue does.
+    case pickedPhoto
+}
+
+/// Which part of a month to open straight from Home.
+enum MonthStart: Sendable, Equatable {
+    /// Where the month was left (see `ContinuePoint`).
+    case continuing
+    case fromBeginning
+}
+
 /// The culling viewer: the photo edge to edge on black, a small HUD, and whatever culling method
 /// this device uses laid over the top.
 struct CullView: View {
@@ -19,12 +34,16 @@ struct CullView: View {
     /// Told the id of every photo that comes on screen, so whoever presents the viewer knows where
     /// it is when a browse turns into a Session.
     var onCurrentChange: ((String) -> Void)?
-    /// The month this Session walks as a whole, from the month card. Its previews may still be
+    /// The month this Session walks as a whole, opened from Home. Its previews may still be
     /// coming down: the Session grows as they land, and at the last one that has arrived the
     /// catch-up card says so instead of the end card.
     var watching: MonthKey?
     /// Local mode: jump from the end card straight to the Deletion Review screen.
     var onOpenDeleteReview: (() -> Void)? = nil
+    var startHint: CullStartHint = .none
+    /// Opened from Home's Continue: the viewer reads the month itself and starts where it was
+    /// left, so there is no card in between. `order` is ignored.
+    var month: (key: MonthKey, start: MonthStart)? = nil
 
     @Environment(AppEnvironment.self) private var environment
     @Environment(\.horizontalSizeClass) private var sizeClass
@@ -38,13 +57,27 @@ struct CullView: View {
     /// distance, so a swipe slides the next photo in the way Photos does.
     @State private var dragOffset: CGFloat = 0
     /// Which way the finger is going, decided on its first movement and held until it lifts, so
-    /// a swipe that wanders cannot page and pull down at once.
+    /// a swipe that wanders cannot page and pull at once.
     @State private var panAxis: Axis?
-    /// How far a pull-down has travelled while browsing: the photo follows and shrinks, the black
-    /// thins, and past the threshold the viewer closes onto the Grid.
+    /// True while a drag is down; it goes false even when iOS cancels the drag without onEnded.
+    @GestureState private var panning = false
+    /// How far a pull-down has travelled: the photo follows and shrinks, the black thins, and past
+    /// the threshold the viewer closes, the way a full-screen photo closes everywhere on iOS.
     @State private var pullOffset: CGFloat = 0
-    /// Local culling only: how far a downward drag has travelled toward flagging for deletion.
+    /// Local culling only: how far an upward swipe has travelled toward flagging for deletion,
+    /// as a positive distance.
     @State private var deletePullOffset: CGFloat = 0
+    /// The photo just marked by a swipe, for the "Marked for deletion · Undo" line under it.
+    @State private var markedNote: UUID?
+    /// The undo history right after that mark: any other action changes it, and from then on
+    /// the note's Undo would take back that action instead, so the note goes.
+    @State private var markedUndoDepth = 0
+    /// A tossed photo is flying out and not marked yet: taps and keys wait, so they cannot move
+    /// on to the next photo and have the mark land on that one.
+    @State private var tossInFlight = false
+    /// How far up a swipe has to travel before letting go marks the photo.
+    private static let deleteThreshold: CGFloat = 85
+    private var deleteReady: Bool { deletePullOffset >= Self.deleteThreshold }
     /// Browsing hides the chrome on a tap, the way Photos does.
     @State private var chromeHidden = false
     /// "Hold the heart to remove it" is said once per Session, the first time a favourite the
@@ -57,13 +90,15 @@ struct CullView: View {
     /// "Back undoes. Or tap a dot." is said once, ever: the first time the trail has a heart in it.
     @AppStorage("cull.trailHintSaid") private var trailHintSaid = false
     @State private var trailHintVisible = false
-    /// The details sheet: a swipe up or the info button.
+    /// The details sheet, from the info button.
     @State private var showingDetails = false
     /// Native iOS Share sheet payload (Local high-res image or Immich on-device preview).
     @State private var sharePayload: PhotoSharePayload?
     @State private var preparingShare = false
-    /// A drag that started upwards: it opens the details when it ends, and moves nothing.
-    @State private var lifting = false
+    /// The vertical drag started upwards: tossing the photo away to mark it for deletion.
+    @State private var tossing = false
+    /// "Continuing at photo 41 of 90", for a moment after Continue opens a month part way in.
+    @State private var continuingNote: String?
 
     private var culling: Bool { mode == .cull }
 
@@ -97,8 +132,23 @@ struct CullView: View {
                     if session.coachVisible, !session.state.atEnd {
                         CullCoach(session: session, size: geometry.size)
                     }
-                    if deletePullOffset > 12, culling, source.allowsDeletion, !session.state.atEnd {
-                        deleteSwipeIndicator
+                    if let continuingNote, !session.state.atEnd {
+                        ContinuingNote(text: continuingNote)
+                            .task {
+                                try? await Task.sleep(for: .seconds(3.5))
+                                self.continuingNote = nil
+                            }
+                    }
+                    if let markedNote, culling, !session.state.atEnd, session.state.undo.count == markedUndoDepth {
+                        MarkedForDeletionNote {
+                            session.send(.undo)
+                            self.markedNote = nil
+                        }
+                        .id(markedNote)
+                        .task(id: markedNote) {
+                            try? await Task.sleep(for: .seconds(4))
+                            if self.markedNote == markedNote { self.markedNote = nil }
+                        }
                     }
                     if let confirmed = session.confirmation, !session.state.atEnd {
                         // Where the thumb is: the decision is seen at the place it was made.
@@ -114,12 +164,26 @@ struct CullView: View {
                 }
             }
             .animation(.easeOut(duration: 0.18), value: session?.coachVisible)
+            .animation(.easeOut(duration: 0.25), value: continuingNote)
+            .animation(.easeOut(duration: 0.2), value: markedNote)
+            // A tick the moment letting go would mark the photo, and one back if you change your mind.
+            .sensoryFeedback(.impact(weight: .medium), trigger: deleteReady)
             .animation(.easeOut(duration: 0.2), value: holdHintVisible)
             .animation(.easeOut(duration: 0.25), value: trailHintVisible)
             .animation(.easeOut(duration: 0.2), value: session?.state.atEnd)
             .contentShape(Rectangle())
             .gesture(zoomGesture)
             .gesture(pan(size: geometry.size, pageWidth: pageWidth))
+            .allowsHitTesting(!tossInFlight)
+            .onChange(of: panning) { _, active in
+                guard !active else { return }
+                // A drag iOS cancelled (a call, a notification) never reaches onEnded. Once this
+                // event is over, put back anything it left half done.
+                Task { @MainActor in
+                    await Task.yield()
+                    if panAxis != nil || tossing { settleAfterCancelledDrag() }
+                }
+            }
             .onChange(of: isZoomed) { _, zoomed in
                 session?.send(.setZoom(zoomed))
             }
@@ -135,7 +199,7 @@ struct CullView: View {
         .navigationBarTitleDisplayMode(.inline)
         .toolbarBackground(.hidden, for: .navigationBar)
         .toolbarColorScheme(.dark, for: .navigationBar)
-        .modifier(CullingKeyboardShortcuts(session: culling ? session : nil))
+        .modifier(CullingKeyboardShortcuts(session: culling ? session : nil, paused: tossInFlight))
         .sheet(isPresented: $showingDetails) {
             if let session, let photo = session.current {
                 PhotoDetailsSheet(photo: photo, session: session)
@@ -173,7 +237,37 @@ struct CullView: View {
 
     private func start() {
         guard session == nil else { return }
+        if let month {
+            open(month.key, from: month.start)
+            return
+        }
         begin(order: order, startAt: startAt, watching: watching)
+        if startHint == .pickedPhoto, let at = order.firstIndex(where: { $0.id == startAt }) {
+            continuingNote = "Culling from photo \(at + 1) of \(order.count)"
+        }
+    }
+
+    /// Home's Continue / Start from the beginning, straight into the photo.
+    private func open(_ key: MonthKey, from start: MonthStart) {
+        Task {
+            let backend = environment.backend(for: source)
+            let photos = await backend.photos(in: key)
+            guard !photos.isEmpty else {
+                dismiss()
+                return
+            }
+            let index: Int
+            switch start {
+            case .continuing:
+                index = ContinuePoint.index(in: photos, saved: await backend.savedCursor(for: key))
+            case .fromBeginning:
+                index = 0
+            }
+            begin(order: photos, startAt: photos[index].id, watching: source == .immich ? key : nil)
+            if index > 0 {
+                continuingNote = "Continuing at photo \(index + 1) of \(photos.count)"
+            }
+        }
     }
 
     private func begin(order: [PhotoRow], startAt: String?, watching: MonthKey?) {
@@ -199,8 +293,8 @@ struct CullView: View {
             let backend = environment.backend(for: source)
             let photos = await backend.photos(in: month)
             guard !photos.isEmpty else { return }
-            let savedCursor = await backend.cursorIndex(for: month)
-            let resume = min(max(savedCursor, 0), photos.count - 1)
+            let saved = await backend.savedCursor(for: month)
+            let resume = ContinuePoint.index(in: photos, saved: saved)
             if let ended = session {
                 Task {
                     await ended.finish()
@@ -285,11 +379,16 @@ struct CullView: View {
                     contentMode: .fit,
                     background: .black
                 )
-                .scaleEffect(current ? zoom * (1 - pull * 0.25) * (1 - min(deletePullOffset / 1200, 0.08)) : 1)
+                .overlay {
+                    if current, deletePullOffset > 0 {
+                        DeleteVeil(progress: min(deletePullOffset / Self.deleteThreshold, 1))
+                    }
+                }
+                .scaleEffect(current ? zoom * (1 - pull * 0.25) * (1 - min(deletePullOffset / 900, 0.12)) : 1)
                 .animation(.interactiveSpring, value: zoom)
                 .offset(
                     x: CGFloat(page.offset) * pageWidth + dragOffset + (current && session.bumping ? -8 : 0),
-                    y: current ? (pullOffset + deletePullOffset * 0.55) : 0
+                    y: current ? (pullOffset - deletePullOffset) : 0
                 )
                 .animation(.spring(duration: 0.12), value: session.bumping)
                 .ignoresSafeArea()
@@ -390,7 +489,7 @@ struct CullView: View {
         }
     }
 
-    /// Month on the left, the counter in the middle with the taken-at line under it, Done on the
+    /// Month on the left, the counter in the middle with the taken-at line under it, close on the
     /// right. The counter is the one place in the app that uses a monospaced font.
     private func topRow(_ session: CullSession) -> some View {
         ZStack(alignment: .center) {
@@ -399,19 +498,20 @@ struct CullView: View {
                     .font(.system(size: 13, weight: .medium))
                     .foregroundStyle(.white.opacity(0.85))
                 Spacer()
+                // The usual iOS close for a full-screen photo; a pull down does the same.
                 Button {
                     dismiss()
                 } label: {
-                    Text("Done")
-                        .font(.system(size: 14, weight: .semibold))
+                    Image(systemName: "xmark")
+                        .font(.system(size: 15, weight: .semibold))
                         .foregroundStyle(.white)
-                        .padding(.horizontal, 14)
-                        .padding(.vertical, 7)
-                        .background(.black.opacity(0.5), in: Capsule())
-                        .frame(minWidth: 56, minHeight: 44, alignment: .trailing)
+                        .frame(width: 34, height: 34)
+                        .background(.black.opacity(0.5), in: Circle())
+                        .frame(minWidth: 44, minHeight: 44, alignment: .trailing)
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
+                .accessibilityLabel("Close")
                 .accessibilityIdentifier("cull.done")
             }
 
@@ -448,20 +548,7 @@ struct CullView: View {
     @ViewBuilder
     private func controls(_ session: CullSession) -> some View {
         HStack(spacing: 24) {
-            Button {
-                if isZoomed {
-                    zoom = 1
-                    committedZoom = 1
-                } else {
-                    zoom = 2.5
-                    committedZoom = 2.5
-                }
-            } label: {
-                Image(systemName: isZoomed ? "arrow.down.right.and.arrow.up.left" : "plus.magnifyingglass")
-            }
-            .accessibilityLabel(isZoomed ? "Reset zoom" : "Zoom in")
-            .accessibilityIdentifier(isZoomed ? "cull.resetZoom" : "cull.zoomIn")
-
+            // No zoom button: pinch and double-tap zoom, as everywhere on iOS.
             Button {
                 showingDetails = true
             } label: {
@@ -510,7 +597,7 @@ struct CullView: View {
                     Button {
                         session.showCoach()
                     } label: {
-                        Image(systemName: "questionmark.circle")
+                        Image(systemName: "hand.tap")
                     }
                     .accessibilityLabel("Show the zone guide")
                     .accessibilityIdentifier("cull.showGuide")
@@ -556,29 +643,8 @@ struct CullView: View {
         }
     }
 
-    /// Floating indicator while swiping down in Local culling to flag a photo for deletion.
-    private var deleteSwipeIndicator: some View {
-        let ready = deletePullOffset >= 85
-        return VStack {
-            Spacer()
-            HStack(spacing: 8) {
-                Image(systemName: ready ? "trash.fill" : "trash")
-                    .font(.system(size: 14, weight: .semibold))
-                Text(ready ? "Release to mark for deletion" : "Swipe down to mark for deletion")
-                    .font(.system(size: 13, weight: .semibold))
-            }
-            .foregroundStyle(.white)
-            .padding(.horizontal, 16)
-            .padding(.vertical, 10)
-            .background(ready ? Theme.conflict : Color.black.opacity(0.75), in: Capsule())
-            .padding(.bottom, 96)
-        }
-        .allowsHitTesting(false)
-        .transition(.opacity)
-    }
-
-    /// Done leaves the viewer and the month card behind and lands on Home, where the months are.
-    /// Close, top right, stays on the month card.
+    /// Done leaves the viewer and lands on Home, where the months are.
+    /// Close, top right, goes back to where the viewer was opened from.
     private func leaveForHome() {
         dismiss()
         popToHome()
@@ -630,26 +696,26 @@ struct CullView: View {
     }
 
     /// Flick through the month like Photos: the next photo slides in from the right, the one before
-    /// from the left, and neither decides anything. Browsing from the Grid, a pull straight down
-    /// closes the viewer onto the Grid. The tap zones are untouched: a tap never travels 24 points,
+    /// from the left, and neither decides anything. A pull straight down closes the viewer; while
+    /// culling Apple Photos a swipe straight up marks the photo for deletion. The tap zones are untouched: a tap never travels 24 points,
     /// so the drag cannot start, and the drag never ends in a tap.
     private func pan(size: CGSize, pageWidth: CGFloat) -> some Gesture {
         DragGesture(minimumDistance: 10)
+            .updating($panning) { _, active, _ in active = true }
             .onChanged { value in
                 guard !isZoomed else { return }
                 if panAxis == nil {
                     if isHorizontal(value.translation) {
                         panAxis = .horizontal
-                    } else if !culling, value.translation.height > 0, isVertical(value.translation) {
+                    } else if value.translation.height > 0, isVertical(value.translation) {
+                        // Down, in either mode: close, like any full-screen photo on iOS.
                         panAxis = .vertical
-                    } else if culling, source.allowsDeletion, value.translation.height > 0,
+                        tossing = false
+                    } else if culling, source.allowsDeletion, value.translation.height < 0,
                               isVertical(value.translation), session?.state.atEnd != true {
+                        // Up while culling Apple Photos: toss it away, marked for deletion.
                         panAxis = .vertical
-                    } else if value.translation.height < 0, isVertical(value.translation), session?.state.atEnd != true {
-                        // Up, in either mode: the details. Nothing moves until the finger lifts.
-                        // Not on the end card, which has no photo to be about.
-                        lifting = true
-                        return
+                        tossing = true
                     } else {
                         return
                     }
@@ -662,8 +728,8 @@ struct CullView: View {
                     // Past either end there is nothing to slide in, so the photo only gives a little.
                     dragOffset = nothingThere ? travelled / 4 : travelled
                 case .vertical:
-                    if culling {
-                        deletePullOffset = max(0, value.translation.height)
+                    if tossing {
+                        deletePullOffset = max(0, -value.translation.height)
                     } else {
                         pullOffset = max(0, value.translation.height)
                     }
@@ -674,14 +740,11 @@ struct CullView: View {
             .onEnded { value in
                 let axis = panAxis
                 panAxis = nil
-                if lifting {
-                    lifting = false
-                    if value.translation.height < -80 || value.predictedEndTranslation.height < -250 {
-                        showingDetails = true
-                    }
+                guard !isZoomed else {
+                    // Zoomed in mid-drag: nothing pages or marks, and nothing is left offset.
+                    settleAfterCancelledDrag()
                     return
                 }
-                guard !isZoomed else { return }
                 switch axis {
                 case .horizontal:
                     endPaging(
@@ -690,10 +753,11 @@ struct CullView: View {
                         pageWidth: pageWidth
                     )
                 case .vertical:
-                    if culling {
+                    if tossing {
+                        tossing = false
                         endDeletePull(
-                            travelled: value.translation.height,
-                            predicted: value.predictedEndTranslation.height
+                            travelled: -value.translation.height,
+                            predicted: -value.predictedEndTranslation.height
                         )
                     } else {
                         endPull(
@@ -759,14 +823,46 @@ struct CullView: View {
         }
     }
 
-    /// Local culling swipe down: past the threshold, flag the photo for deletion and advance.
+    /// Local culling swipe up: past the threshold, flag the photo for deletion and advance.
+    /// Marked: the photo keeps going and flies out at the top, then the next one is there.
+    /// Not far enough: it springs back down, unmarked.
     private func endDeletePull(travelled: CGFloat, predicted: CGFloat) {
-        let shouldFlag = source.allowsDeletion && (travelled > 85 || predicted > 280)
-        withAnimation(.spring(duration: 0.25, bounce: 0.15)) {
-            deletePullOffset = 0
+        let shouldFlag = source.allowsDeletion && (travelled > Self.deleteThreshold || predicted > 280)
+        guard shouldFlag else {
+            withAnimation(.spring(duration: 0.25, bounce: 0.15)) {
+                deletePullOffset = 0
+            }
+            return
         }
-        if shouldFlag {
-            session?.handle(.swipeDown)
+        let tossed = session?.current?.id
+        tossInFlight = true
+        withAnimation(.easeIn(duration: 0.18)) {
+            deletePullOffset = 1200
+        }
+        Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(180))
+            defer { tossInFlight = false }
+            // Mark the photo that was tossed, never whichever one is showing now.
+            if let session, session.current?.id == tossed {
+                session.handle(.swipeUp)
+                markedUndoDepth = session.state.undo.count
+                markedNote = UUID()
+            }
+            var instant = Transaction()
+            instant.disablesAnimations = true
+            withTransaction(instant) { deletePullOffset = 0 }
+            continuingNote = nil
+        }
+    }
+
+    /// Back to rest after a drag that was cancelled half way: nothing moves, nothing is marked.
+    private func settleAfterCancelledDrag() {
+        panAxis = nil
+        tossing = false
+        withAnimation(.spring(duration: 0.25, bounce: 0.15)) {
+            dragOffset = 0
+            pullOffset = 0
+            if !tossInFlight { deletePullOffset = 0 }
         }
     }
 
@@ -953,6 +1049,8 @@ private struct VerdictTrail: View {
 /// routing key equivalents to the responder chain.
 private struct CullingKeyboardShortcuts: ViewModifier {
     let session: CullSession?
+    /// A tossed photo is still flying out: keys wait until it is marked.
+    var paused = false
 
     func body(content: Content) -> some View {
         content.background {
@@ -976,6 +1074,7 @@ private struct CullingKeyboardShortcuts: ViewModifier {
                     Button("Heart on or off") { session.send(.toggleFavourite) }
                         .keyboardShortcut(KeyEquivalent("h"), modifiers: [])
                 }
+                .disabled(paused)
                 .opacity(0)
                 .accessibilityHidden(true)
             }
@@ -990,5 +1089,84 @@ private struct CullingKeyboardShortcuts: ViewModifier {
     ) -> some View {
         Button(title) { session.handle(.key(key)) }
             .keyboardShortcut(equivalent, modifiers: [])
+    }
+}
+
+/// A quiet line at the top of the photo that says Continue picked up part way in, so the first
+/// photo is not mistaken for the start of the month.
+private struct ContinuingNote: View {
+    let text: String
+
+    var body: some View {
+        VStack {
+            Text(text)
+                .font(.system(size: 13, weight: .semibold))
+                .foregroundStyle(.white)
+                .padding(.horizontal, 14)
+                .padding(.vertical, 8)
+                .background(.black.opacity(0.6), in: Capsule())
+                .padding(.top, 56)
+            Spacer()
+        }
+        .allowsHitTesting(false)
+        .transition(.opacity)
+        .accessibilityIdentifier("cull.continuingNote")
+    }
+}
+
+/// Red over the photo while it is pulled down to be marked, with a trash can that grows to full
+/// size at the point where letting go marks it.
+private struct DeleteVeil: View {
+    let progress: CGFloat
+
+    var body: some View {
+        ZStack {
+            Theme.conflict.opacity(0.12 + 0.28 * progress)
+            VStack(spacing: 14) {
+                Image(systemName: progress >= 1 ? "trash.fill" : "trash")
+                    .font(.system(size: 54, weight: .semibold))
+                    .scaleEffect(0.6 + 0.4 * progress)
+                // On the photo itself, which moves with the finger: the top and bottom of the
+                // screen are where nobody is looking during the swipe.
+                Text(progress >= 1 ? "Let go to mark for deletion" : "Swipe further up to mark for deletion")
+                    .font(.system(size: 15, weight: .semibold))
+            }
+            .foregroundStyle(.white)
+            .opacity(0.4 + 0.6 * progress)
+            .shadow(color: .black.opacity(0.45), radius: 8)
+        }
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
+    }
+}
+
+/// "Marked for deletion · Undo" at the top of the next photo for a few seconds, so a swipe that
+/// went further than meant is one tap from taken back.
+private struct MarkedForDeletionNote: View {
+    var onUndo: () -> Void
+
+    var body: some View {
+        VStack {
+            HStack(spacing: 12) {
+                Image(systemName: "trash.fill")
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(Theme.conflict)
+                Text("Marked for deletion")
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(.white)
+                Button("Undo", action: onUndo)
+                    .font(.system(size: 13, weight: .bold))
+                    .foregroundStyle(Theme.viewerViolet)
+                    .accessibilityIdentifier("cull.markedUndo")
+            }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 10)
+            .background(.black.opacity(0.75), in: Capsule())
+            .padding(.top, 56)
+            Spacer()
+        }
+        .transition(.opacity)
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("cull.markedNote")
     }
 }

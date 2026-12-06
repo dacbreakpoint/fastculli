@@ -1,7 +1,7 @@
 import XCTest
 
 /// End-to-end UI tests for the Local Apple Photos tab: permission flow, culling with hearts and
-/// deletion flagging (trash button + swipe down), batch-saving hearts, and previewing + deleting
+/// deletion flagging (trash button + swipe up), batch-saving hearts, and previewing + deleting
 /// flagged photos in the Delete Review screen.
 final class LocalModeSmokeTests: XCTestCase {
 
@@ -28,12 +28,8 @@ final class LocalModeSmokeTests: XCTestCase {
         XCTAssertEqual(primary.label, "Start culling")
         attach(app.screenshot(), named: "local-home-initial")
 
-        // 2. Open the month card and start culling.
+        // 2. Start culling: straight into the first photo.
         primary.tap()
-        XCTAssertTrue(any["cullMonth"].waitForExistence(timeout: 20))
-        let resume = app.buttons["cullMonth.resume"]
-        XCTAssertTrue(resume.waitForExistence(timeout: 15))
-        resume.tap()
 
         XCTAssertTrue(any["cull.photo.local-cur-00"].waitForExistence(timeout: 20))
         dismissTheGuide(app)
@@ -50,18 +46,17 @@ final class LocalModeSmokeTests: XCTestCase {
         XCTAssertTrue(any["badge.delete.local-cur-01"].waitForExistence(timeout: 10))
         attach(app.screenshot(), named: "local-cull-flagged-deletion")
 
-        // 4. Advance to photo 2 and swipe down to mark photo 2 for deletion & auto-advance to photo 3.
+        // 4. Advance to photo 2 and swipe up to mark photo 2 for deletion & auto-advance to photo 3.
         any["cull.zone.next"].tap()
         XCTAssertTrue(any["cull.photo.local-cur-02"].waitForExistence(timeout: 10))
-        app.swipeDown()
+        app.swipeUp()
         XCTAssertTrue(
             any["cull.photo.local-cur-03"].waitForExistence(timeout: 15),
-            "swiping down in Local culling marks the photo for deletion and advances"
+            "swiping up in Local culling marks the photo for deletion and advances"
         )
 
         // 5. Return to Local Home and check both pending strips.
         leaveTheViewer(app)
-        app.navigationBars.buttons.firstMatch.tap()
         XCTAssertTrue(any["local.deleteStrip"].waitForExistence(timeout: 15))
         XCTAssertTrue(any["local.heartsStrip"].waitForExistence(timeout: 15))
         attach(app.screenshot(), named: "local-home-pending-strips")
@@ -143,5 +138,29 @@ final class LocalModeSmokeTests: XCTestCase {
         XCTAssertTrue(freshAny["settings.setupImmich"].waitForExistence(timeout: 10))
         XCTAssertFalse(freshAny["settings.serverURL"].exists, "Local-only Settings hides Immich server fields")
         attach(fresh.screenshot(), named: "local-only-settings")
+    }
+
+    /// Holding a screenshot selects it, as in the Grid, and a slide takes in the next ones.
+    func testHoldingAScreenshotSelectsItAndMarksTheSelection() {
+        let app = launchLocal()
+        let any = app.descendants(matching: .any)
+
+        let card = any["local.screenshotsCard"]
+        XCTAssertTrue(card.waitForExistence(timeout: 25))
+        card.tap()
+        let first = any["local.screenshots.cell.local-cur-09"]
+        let second = any["local.screenshots.cell.local-cur-08"]
+        XCTAssertTrue(first.waitForExistence(timeout: 15))
+        XCTAssertTrue(second.exists)
+
+        first.press(forDuration: 1.0, thenDragTo: second)
+        let mark = app.buttons["local.screenshots.markSelected"]
+        XCTAssertTrue(mark.waitForExistence(timeout: 8), "holding a screenshot starts selecting")
+        XCTAssertTrue(mark.label.contains("2"), "the slide took in the second one, got \(mark.label)")
+        attach(app.screenshot(), named: "screenshots-selected")
+
+        mark.tap()
+        XCTAssertTrue(waitUntil(timeout: 10) { !mark.exists }, "marking ends the selection")
+        XCTAssertTrue(app.buttons["local.screenshots.reviewDelete"].waitForExistence(timeout: 10), "and both are waiting in To delete")
     }
 }

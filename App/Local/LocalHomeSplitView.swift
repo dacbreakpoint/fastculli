@@ -1,7 +1,7 @@
 import SwiftUI
 
 /// Local tab on a wide iPad: Local ribbon and panel in the sidebar, selected month's Local Grid
-/// in the detail column (pushing CullMonthView and LocalDeleteReviewView into the detail stack).
+/// in the detail column (pushing LocalDeleteReviewView into the detail stack; culling opens full screen).
 struct LocalHomeSplitView<Destination: View>: View {
     let model: LocalHomeViewModel
     @Binding var path: [LocalRoute]
@@ -78,6 +78,7 @@ private struct LocalHomeSidebar: View {
     var onNavigate: (LocalRoute) -> Void
 
     @Environment(AppEnvironment.self) private var environment
+    @Environment(\.openMonth) private var openMonth
     @State private var showingImmichHeartSync = false
     private let columnWidth: CGFloat = 28
     private let gap: CGFloat = 8
@@ -118,7 +119,7 @@ private struct LocalHomeSidebar: View {
                         month: model.selectedMonth,
                         summary: model.summary(for: model.selectedMonth),
                         showsGrid: false,
-                        onCull: { onNavigate(.cullMonth(model.selectedMonth)) },
+                        onCull: { openMonth(model.selectedMonth, source: .local, from: $0) },
                         onGrid: { onNavigate(.grid(model.selectedMonth)) },
                         onMarkDone: { Task { await model.markDone(model.selectedMonth) } },
                         onReopen: { Task { await model.reopen(model.selectedMonth) } },

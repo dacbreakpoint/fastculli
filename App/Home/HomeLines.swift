@@ -310,6 +310,7 @@ struct HomeMonthPanel: View {
     let model: HomeViewModel
     @Environment(AppEnvironment.self) private var environment
     @Environment(\.navigate) private var navigate
+    @Environment(\.openMonth) private var openMonth
     @State private var showingSyncToPhotos = false
     private var sync: SyncCoordinator { environment.syncCoordinator }
 
@@ -327,6 +328,7 @@ struct HomeMonthPanel: View {
             busy: sync.state.busy,
             dimmed: false,
             onPrimary: { primary(state, month) },
+            onStartOver: { openMonth(month, source: .immich, from: .fromBeginning) },
             onGrid: { navigate(.grid(month)) },
             onPause: { sync.stop() },
             onClearPicks: { model.clearPicks() },
@@ -359,7 +361,7 @@ struct HomeMonthPanel: View {
         case .queue:
             Task { await model.queue(month) }
         case .startCulling, .continueCulling, .cullArrived:
-            navigate(.cullMonth(month))
+            openMonth(month, source: .immich)
         case .pushThenDiscard:
             Task { await model.pushThenDiscard(month) }
         case .discard:

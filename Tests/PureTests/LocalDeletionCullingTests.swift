@@ -103,14 +103,14 @@ final class LocalDeletionCullingTests: XCTestCase {
         let zoomedLocal = CullingContext(zoomed: true, allowsDeletion: true)
 
         for method in [ZonesMethod() as any CullingMethod, RailsMethod()] {
-            XCTAssertNil(method.action(for: .swipeDown, context: immichContext))
+            XCTAssertNil(method.action(for: .swipeUp, context: immichContext))
             XCTAssertNil(method.action(for: .key(.d), context: immichContext))
             XCTAssertNil(method.action(for: .key(.delete), context: immichContext))
 
-            XCTAssertEqual(method.action(for: .swipeDown, context: localContext), .flagForDeletionAndNext)
+            XCTAssertEqual(method.action(for: .swipeUp, context: localContext), .flagForDeletionAndNext)
             XCTAssertEqual(method.action(for: .key(.d), context: localContext), .flagForDeletionAndNext)
             XCTAssertEqual(method.action(for: .key(.delete), context: localContext), .flagForDeletionAndNext)
-            XCTAssertNil(method.action(for: .swipeDown, context: zoomedLocal))
+            XCTAssertNil(method.action(for: .swipeUp, context: zoomedLocal))
         }
 
         XCTAssertNil(RailsMethod().action(for: .rail(.flagForDeletion), context: immichContext))

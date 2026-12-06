@@ -30,8 +30,8 @@ enum CullingInput: Sendable, Equatable {
     case swipeRight
     /// Swipe left: the same as `next`, so the library can be flicked through like Photos.
     case swipeLeft
-    /// Swipe down in Local culling: flag the photo for deletion and move on.
-    case swipeDown
+    /// Swipe up in Local culling: toss the photo away, flagged for deletion, and move on.
+    case swipeUp
     case longPressBadge
     case rail(RailButton)
     case key(CullingKey)
@@ -75,7 +75,7 @@ extension CullingMethod {
             return context.zoomed ? nil : .back
         case .swipeLeft:
             return context.zoomed ? nil : .next
-        case .swipeDown:
+        case .swipeUp:
             return context.allowsDeletion && !context.zoomed ? .flagForDeletionAndNext : nil
         case .key(let key):
             switch key {

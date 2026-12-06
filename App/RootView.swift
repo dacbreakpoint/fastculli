@@ -9,7 +9,6 @@ enum AppTab: String, Hashable {
 /// Every screen that can be pushed onto the Immich tab's NavigationStack.
 enum Route: Hashable {
     case grid(MonthKey)
-    case cullMonth(MonthKey)
     case storage
     case log
     case conflicts
@@ -18,7 +17,6 @@ enum Route: Hashable {
 /// Every screen that can be pushed onto the Local tab's NavigationStack.
 enum LocalRoute: Hashable {
     case grid(MonthKey)
-    case cullMonth(MonthKey)
     case deleteReview
     case screenshots
 }
@@ -38,6 +36,24 @@ extension EnvironmentValues {
     /// Back to Home from anywhere on the stack: the end card's Done. A no-op on the iPad split
     /// view, where Home is always on screen.
     @Entry var popToHome: () -> Void = {}
+    /// Home's Continue: straight into the month's photos, full screen, with no card in between.
+    @Entry var openMonth = OpenMonthAction { _, _, _ in }
+}
+
+struct OpenMonthAction {
+    var open: (MonthKey, PhotoSource, MonthStart) -> Void
+
+    func callAsFunction(_ month: MonthKey, source: PhotoSource, from start: MonthStart = .continuing) {
+        open(month, source, start)
+    }
+}
+
+/// One month opened from Home, for the full-screen viewer.
+private struct MonthLaunch: Identifiable {
+    let id = UUID()
+    var month: MonthKey
+    var source: PhotoSource
+    var start: MonthStart
 }
 
 struct RootView: View {
@@ -57,6 +73,7 @@ struct RootView: View {
     /// What Settings could change that a sync cares about, taken when the sheet opens, so closing
     /// it forces a sync only when one of them differs.
     @State private var settingsSnapshot: SettingsSnapshot?
+    @State private var monthLaunch: MonthLaunch?
 
     private struct OnboardingPresentation: Identifiable {
         let id = UUID()
@@ -110,6 +127,30 @@ struct RootView: View {
             }
         }
         .background(Theme.paper.ignoresSafeArea())
+        .environment(\.openMonth, OpenMonthAction { month, source, start in
+            monthLaunch = MonthLaunch(month: month, source: source, start: start)
+        })
+        .fullScreenCover(item: $monthLaunch) { launch in
+            CullView(
+                order: [],
+                source: launch.source,
+                onOpenDeleteReview: launch.source == .local
+                    ? { localPath.append(.deleteReview) }
+                    : nil,
+                month: (launch.month, launch.start)
+            )
+            .environment(environment)
+            // The viewer paints its own black and thins it on a pull down, so Home shows through.
+            .presentationBackground(.clear)
+        }
+        .onChange(of: monthLaunch?.id) { old, new in
+            // Back from culling: the panel's counts moved.
+            guard old != nil, new == nil else { return }
+            Task {
+                await localModel?.refresh()
+                await model?.refresh()
+            }
+        }
         .task {
             if model == nil { model = HomeViewModel(environment: environment) }
             if localModel == nil { localModel = LocalHomeViewModel(environment: environment) }
@@ -259,13 +300,6 @@ struct RootView: View {
                 onOpenDeleteReview: { localPath.append(.deleteReview) }
             )
             .environment(environment)
-        case .cullMonth(let month):
-            CullMonthView(
-                month: month,
-                source: .local,
-                onOpenDeleteReview: { localPath.append(.deleteReview) }
-            )
-            .environment(environment)
         case .deleteReview:
             LocalDeleteReviewView(model: model)
                 .environment(environment)
@@ -325,9 +359,6 @@ struct RootView: View {
         case .grid(let month):
             GridScreen(month: month)
                 .environment(model)
-                .environment(environment)
-        case .cullMonth(let month):
-            CullMonthView(month: month)
                 .environment(environment)
         case .storage:
             // Home's own dialog belongs to the screen underneath, so the pushed screen raises

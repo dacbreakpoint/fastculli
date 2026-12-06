@@ -58,6 +58,15 @@ final class LocalLibraryStoreTests: XCTestCase {
         XCTAssertTrue(rows.first { $0.id == "local-cur-02" }?.isFavourite == false)
     }
 
+    /// A selection handed to delete can only ever delete photos that are marked.
+    func testDeletingASelectionSkipsPhotosThatAreNotMarked() async throws {
+        try await store.setFlaggedForDeletion(true, for: "local-cur-00")
+        let deleted = try await store.deleteFlaggedAssets(ids: ["local-cur-00", "local-cur-01"])
+        XCTAssertEqual(deleted, 1)
+        XCTAssertEqual(library.deleteBatches, [["local-cur-00"]])
+        XCTAssertTrue(library.currentAssets.contains { $0.id == "local-cur-01" })
+    }
+
     func testDeletionStagingPreviewUnflagAndBatchedDelete() async throws {
         // Flag three photos across two months.
         try await store.setFlaggedForDeletion(true, for: "local-cur-00")
@@ -86,6 +95,31 @@ final class LocalLibraryStoreTests: XCTestCase {
         XCTAssertEqual(after.flaggedForDeletionBytes, 0)
         // local-cur-01 survived!
         XCTAssertTrue(library.currentAssets.contains { $0.id == "local-cur-01" })
+    }
+
+    /// The user's report: stopped part way into a month, deleted photos already passed, and
+    /// Continue opened a photo further on than where they stopped.
+    func testContinueAfterDeletingPassedPhotosOpensThePhotoYouStoppedOn() async throws {
+        let month = MonthKey(utcOf: fixedDate)
+        let photos = await store.photos(in: month)
+        XCTAssertGreaterThanOrEqual(photos.count, 4)
+        let stoppedOn = photos[3]
+
+        // Looked at the first three, marked two of them, stopped on the fourth.
+        for photo in photos.prefix(3) {
+            _ = try await store.recordDecision(.pass, for: photo.id)
+        }
+        try await store.setFlaggedForDeletion(true, for: photos[0].id)
+        try await store.setFlaggedForDeletion(true, for: photos[1].id)
+        await store.saveCursor(SavedCursor(photoId: stoppedOn.id, index: 3), for: month)
+
+        _ = try await store.deleteFlaggedAssets()
+
+        let after = await store.photos(in: month)
+        let saved = await store.savedCursor(for: month)
+        XCTAssertEqual(saved.photoId, stoppedOn.id)
+        XCTAssertEqual(ContinuePoint.photoId(in: after, saved: saved), stoppedOn.id)
+        XCTAssertNotEqual(after[min(3, after.count - 1)].id, stoppedOn.id, "the old position would have skipped ahead")
     }
 
     func testFlaggingForDeletionAndFavouritingAreMutuallyExclusiveInStore() async throws {

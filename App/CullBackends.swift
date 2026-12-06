@@ -1,4 +1,5 @@
 import Foundation
+import GRDB
 
 /// Immich implementation of `CullBackend`: delegates to the existing Immich GRDB tables,
 /// `VerdictBook`, `ImmichClient`, and `PushCoordinator`. Never allows deletion.
@@ -11,17 +12,25 @@ struct ImmichCullBackend: CullBackend {
         (try? await environment.repository.photos(in: [month], localOnly: true)) ?? []
     }
 
-    func cursorIndex(for month: MonthKey) async -> Int {
-        let summary = (try? await environment.repository.scopeSummaries())?.first { $0.key == month }
-        return summary?.cursorIndex ?? 0
+    func savedCursor(for month: MonthKey) async -> SavedCursor {
+        let database = environment.database
+        let saved = try? await database.writer.read { db -> SavedCursor? in
+            guard let row = try Row.fetchOne(
+                db,
+                sql: "SELECT cursorIndex, cursorAssetId FROM scope WHERE month = ?",
+                arguments: [month.string]
+            ) else { return nil }
+            return SavedCursor(photoId: row["cursorAssetId"], index: row["cursorIndex"] ?? 0)
+        }
+        return (saved ?? nil) ?? .none
     }
 
-    func saveCursorIndex(_ index: Int, for month: MonthKey) async {
+    func saveCursor(_ cursor: SavedCursor, for month: MonthKey) async {
         let database = environment.database
         try? await database.writer.write { db in
             try db.execute(
-                sql: "UPDATE scope SET cursorIndex = ? WHERE month = ?",
-                arguments: [index, month.string]
+                sql: "UPDATE scope SET cursorIndex = ?, cursorAssetId = ? WHERE month = ?",
+                arguments: [cursor.index, cursor.photoId, month.string]
             )
         }
     }
@@ -82,12 +91,12 @@ struct LocalCullBackend: CullBackend {
         await store.photos(in: month)
     }
 
-    func cursorIndex(for month: MonthKey) async -> Int {
-        await store.cursorIndex(for: month)
+    func savedCursor(for month: MonthKey) async -> SavedCursor {
+        await store.savedCursor(for: month)
     }
 
-    func saveCursorIndex(_ index: Int, for month: MonthKey) async {
-        await store.saveCursorIndex(index, for: month)
+    func saveCursor(_ cursor: SavedCursor, for month: MonthKey) async {
+        await store.saveCursor(cursor, for: month)
     }
 
     func recordDecision(_ decision: VerdictBook.Decision, for id: String) async throws -> VerdictBook.Entry {

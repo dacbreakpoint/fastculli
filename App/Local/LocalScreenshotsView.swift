@@ -1,7 +1,7 @@
 import SwiftUI
 
 /// Quick-clean view for iPhone/iPad screenshots in Apple Photos: lets the user sweep through
-/// screenshots using the exact same thumb-culling viewer (swipe down to mark for deletion) and
+/// screenshots using the exact same thumb-culling viewer (swipe up to mark for deletion) and
 /// jump straight into Delete Review to free space in one batch.
 struct LocalScreenshotsView: View {
     let model: LocalHomeViewModel
@@ -15,6 +15,8 @@ struct LocalScreenshotsView: View {
     @State private var loaded = false
     @State private var startAt: String?
     @State private var culling = false
+    @State private var selection = PhotoSelection()
+    @State private var cellFrames: [String: CGRect] = [:]
 
     private var columns: Int { sizeClass == .regular ? 5 : 3 }
     private var flaggedCount: Int { photos.count(where: \.flaggedForDeletion) }
@@ -52,8 +54,10 @@ struct LocalScreenshotsView: View {
                     ) {
                         ForEach(photos) { photo in
                             screenshotCell(photo)
+                                .selectionFrame(photo.id, in: "screenshots", into: $cellFrames)
                         }
                     }
+                    .holdToSelect(selection, order: photos.map(\.id), frames: cellFrames, space: "screenshots")
                     .padding(.horizontal, 16)
                     .padding(.top, 14)
                     .padding(.bottom, 28)
@@ -61,8 +65,21 @@ struct LocalScreenshotsView: View {
             }
         }
         .background(Theme.paper.ignoresSafeArea())
-        .navigationTitle("Screenshots")
+        .navigationTitle(selection.isSelecting ? "\(selection.count) selected" : "Screenshots")
         .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            if selection.isSelecting {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button("Done") { selection.clear() }
+                        .fontWeight(.semibold)
+                        .accessibilityIdentifier("local.screenshots.selectDone")
+                }
+            }
+        }
+        .safeAreaInset(edge: .bottom) {
+            if selection.isSelecting { selectionActions }
+        }
+        .onChange(of: photos.map(\.id)) { _, order in selection.keep(only: order) }
         .toolbarBackground(Theme.paper, for: .navigationBar)
         .toolbarBackground(.visible, for: .navigationBar)
         .fullScreenCover(isPresented: $culling) {
@@ -103,7 +120,7 @@ struct LocalScreenshotsView: View {
                     .scaledFont(13.5, weight: .semibold)
                     .foregroundStyle(Theme.muted)
             }
-            Text("Swipe down while culling to mark old screenshots for deletion. Nothing is deleted until you confirm in Review & delete.")
+            Text("Swipe up while culling to mark old screenshots for deletion. Nothing is deleted until you confirm in Review & delete.")
                 .scaledFont(13)
                 .foregroundStyle(Theme.muted)
                 .fixedSize(horizontal: false, vertical: true)
@@ -152,25 +169,60 @@ struct LocalScreenshotsView: View {
                 FavouriteBadge(photo: photo).padding(4)
             }
             .contentShape(Rectangle())
-            .onTapGesture {
-                startAt = photo.id
-                culling = true
+            .overlay(alignment: .topTrailing) {
+                if selection.isSelecting {
+                    SelectionMark(selected: selection.contains(photo.id))
+                }
             }
-            .contextMenu {
-                Button(role: photo.flaggedForDeletion ? nil : .destructive) {
-                    Task {
-                        try? await environment.localStore.setFlaggedForDeletion(!photo.flaggedForDeletion, for: photo.id)
-                        await reload()
-                        await model.refresh()
-                    }
-                } label: {
-                    Label(
-                        photo.flaggedForDeletion ? "Keep screenshot" : "Mark for deletion",
-                        systemImage: photo.flaggedForDeletion ? "arrow.uturn.backward" : "trash"
-                    )
+            .onTapGesture {
+                guard !selection.holding else { return }
+                if selection.isSelecting {
+                    selection.toggle(photo.id)
+                } else {
+                    startAt = photo.id
+                    culling = true
                 }
             }
             .accessibilityIdentifier("local.screenshots.cell.\(photo.id)")
+    }
+
+    /// With screenshots selected: mark them all for deletion, or take them back out.
+    private var selectionActions: some View {
+        let ids = Array(selection.ids)
+        let allMarked = photos.filter { selection.contains($0.id) }.allSatisfy(\.flaggedForDeletion)
+        return HStack(spacing: 10) {
+            if allMarked {
+                Button {
+                    Task { await setFlag(false, ids: ids) }
+                } label: {
+                    Label("Keep \(ids.count)", systemImage: "arrow.uturn.backward")
+                        .frame(maxWidth: .infinity)
+                }
+                .buttonStyle(SecondaryButtonStyle())
+                .accessibilityIdentifier("local.screenshots.keepSelected")
+            } else {
+                Button {
+                    Task { await setFlag(true, ids: ids) }
+                } label: {
+                    Label("Mark \(ids.count) for deletion", systemImage: "trash")
+                        .scaledFont(15, weight: .semibold)
+                        .foregroundStyle(.white)
+                        .frame(maxWidth: .infinity, minHeight: Theme.buttonHeight)
+                        .background(Theme.conflict, in: RoundedRectangle(cornerRadius: Theme.buttonRadius))
+                }
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("local.screenshots.markSelected")
+            }
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 12)
+        .background(Theme.paper.shadow(color: Theme.ink.opacity(0.06), radius: 6, y: -2))
+    }
+
+    private func setFlag(_ flagged: Bool, ids: [String]) async {
+        await model.setFlaggedForDeletion(flagged, ids: ids)
+        selection.clear()
+        await reload()
     }
 
     private func reload() async {

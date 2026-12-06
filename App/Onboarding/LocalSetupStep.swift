@@ -70,7 +70,7 @@ struct LocalSetupStep: View {
                     legendRow(symbol: "heart.fill", tint: Theme.violet, title: "Heart", detail: "Tap the top-left")
                     legendRow(symbol: "chevron.right", tint: Theme.ink, title: "Next", detail: "Tap the right half")
                     legendRow(symbol: "chevron.left", tint: Theme.ink, title: "Back", detail: "Tap the bottom-left")
-                    legendRow(symbol: "arrow.down", tint: Theme.conflict, title: "Delete", detail: "Swipe down, or tap the trash")
+                    legendRow(symbol: "arrow.up", tint: Theme.conflict, title: "Delete", detail: "Swipe up, or tap the trash")
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
             }

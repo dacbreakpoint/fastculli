@@ -193,6 +193,17 @@ struct AppDatabase: Sendable {
             }
         }
 
+        migrator.registerMigration("v9") { db in
+            // Where a month was left, as the photo rather than its position. A position goes stale
+            // the moment photos before it are deleted or arrive; see `ContinuePoint`.
+            try db.alter(table: "scope") { t in
+                t.add(column: "cursorAssetId", .text)
+            }
+            try db.alter(table: "localScope") { t in
+                t.add(column: "cursorAssetId", .text)
+            }
+        }
+
         return migrator
     }
 }

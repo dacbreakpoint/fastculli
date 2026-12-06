@@ -65,8 +65,8 @@ extension XCTestCase {
         )
     }
 
-    /// The panel's primary pushes the month start card once the month is on the device.
-    func openMonthCard(_ app: XCUIApplication) {
+    /// The panel's primary, once the month is on the device: straight into the photos.
+    func tapCullOnHome(_ app: XCUIApplication) {
         let primary = app.buttons["home.primary"]
         XCTAssertTrue(primary.waitForExistence(timeout: 30))
         XCTAssertTrue(
@@ -75,24 +75,17 @@ extension XCTestCase {
         )
         reveal(primary, in: app)
         primary.tap()
-        XCTAssertTrue(app.descendants(matching: .any)["cullMonth"].waitForExistence(timeout: 20))
     }
 
-    /// A tap on the Grid only opens a photo to look at, so a culling Session is started the way
-    /// the app intends: the panel's primary, then the month start card's Start.
-    ///
-    /// `startAt` picks a photo out of the pile instead of resuming.
+    /// Start a Session: Home's primary, or with `startAt` a tap on that photo in the Grid.
     func startCulling(_ app: XCUIApplication, startAt: String? = nil, dismissGuide: Bool = true) {
-        openMonthCard(app)
-
         if let startAt {
-            let cell = app.descendants(matching: .any)["cullMonth.cell.\(startAt)"]
-            XCTAssertTrue(reveal(cell, in: app), "the photo is in the pile")
+            openGrid(app)
+            let cell = app.descendants(matching: .any)["grid.cell.\(startAt)"]
+            XCTAssertTrue(reveal(cell, in: app), "the photo is in the Grid")
             cell.tap()
         } else {
-            let resume = app.buttons["cullMonth.resume"]
-            XCTAssertTrue(resume.waitForExistence(timeout: 20))
-            resume.tap()
+            tapCullOnHome(app)
         }
 
         let photo = app.descendants(matching: .any).matching(
@@ -141,18 +134,20 @@ extension XCTestCase {
         XCTAssertFalse(coach.exists, "the first tap puts the guide away")
     }
 
-    /// The HUD's Done closes the viewer and lands back on the month start card.
+    /// The HUD's Done closes the viewer; opened from Home, Home is underneath.
     func leaveTheViewer(_ app: XCUIApplication) {
         let done = app.buttons["cull.done"]
         XCTAssertTrue(done.waitForExistence(timeout: 10))
         done.tap()
-        XCTAssertTrue(app.descendants(matching: .any)["cullMonth"].waitForExistence(timeout: 15))
+        XCTAssertTrue(waitUntil(timeout: 15) { !done.exists }, "the viewer closes")
     }
 
-    /// Pop the pushed screen. Home hides its own bar, so the only navigation bar on screen belongs
-    /// to the pushed screen and its first button is the way back.
+    /// Pop the pushed screen, if there is one. Home hides its own bar, so the only navigation bar
+    /// on screen belongs to the pushed screen and its first button is the way back.
     func backToHome(_ app: XCUIApplication) {
-        app.navigationBars.buttons.firstMatch.tap()
+        if !app.buttons["home.primary"].waitForExistence(timeout: 3) {
+            app.navigationBars.buttons.firstMatch.tap()
+        }
         XCTAssertTrue(app.buttons["home.primary"].waitForExistence(timeout: 15))
     }
 
@@ -549,18 +544,37 @@ final class GridSmokeTests: XCTestCase {
         XCTAssertTrue(any["grid.layout"].exists)
         attach(app.screenshot(), named: "grid")
 
+        // A second tap on the filter that is on turns it off.
+        let unreviewed = app.buttons["grid.filter.unreviewed"]
+        unreviewed.tap()
+        XCTAssertTrue(waitUntil(timeout: 5) { unreviewed.isSelected }, "the filter is on")
+        unreviewed.tap()
+        XCTAssertTrue(waitUntil(timeout: 5) { app.buttons["grid.filter.all"].isSelected }, "and off again: back to All")
+
         firstCell.tap()
         XCTAssertTrue(
             any["cull.photo.ui-00"].waitForExistence(timeout: 15),
-            "tapping a thumbnail opens the viewer at that photo"
+            "tapping a thumbnail starts culling at that photo"
         )
-        XCTAssertFalse(
-            any["cull.zone.toggle"].exists,
-            "from the Grid a photo is opened to look at: marking belongs to culling"
-        )
-        XCTAssertFalse(any["cull.coach"].exists, "and there is no guide over it")
-        XCTAssertTrue(any["grid.cullFromHere"].waitForExistence(timeout: 5), "but culling can start from here")
-        attach(app.screenshot(), named: "viewer")
+        XCTAssertTrue(any["cull.continuingNote"].waitForExistence(timeout: 5), "a note says which photo of how many")
+        attach(app.screenshot(), named: "viewer-from-grid")
+        dismissTheGuide(app)
+        XCTAssertTrue(any["cull.zone.toggle"].exists, "and then the zones are live")
+        XCTAssertFalse(any["grid.cullFromHere"].exists, "no separate step to start culling")
+    }
+
+    func testASwipeFromTheLeftEdgeGoesBackToTheMonths() {
+        let app = XCUIApplication()
+        app.launchArguments += ["-FastCulliUITest", "-FastCulliNoAutoSync"]
+        app.launch()
+
+        fillTheDevice(app)
+        openGrid(app)
+        XCTAssertTrue(app.descendants(matching: .any)["grid.cell.ui-00"].waitForExistence(timeout: 20))
+
+        let edge = app.coordinate(withNormalizedOffset: CGVector(dx: 0.01, dy: 0.5))
+        edge.press(forDuration: 0.05, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.9, dy: 0.5)))
+        XCTAssertTrue(app.buttons["home.primary"].waitForExistence(timeout: 10), "the Grid's own back button keeps the swipe")
     }
 }
 
@@ -655,7 +669,7 @@ final class PushSmokeTests: XCTestCase {
         continueAfterFailure = false
     }
 
-    /// Heart the first photo, move on, and come back to the month start card.
+    /// Heart the first photo, move on, and come back to Home.
     private func heartOnePhoto(_ app: XCUIApplication) {
         fillTheDevice(app)
         startCulling(app)
@@ -678,22 +692,21 @@ final class PushSmokeTests: XCTestCase {
         heartOnePhoto(app)
 
         let any = app.descendants(matching: .any)
-        let hearted = app.buttons["cullMonth.group.hearted"]
-        XCTAssertTrue(hearted.waitForExistence(timeout: 15))
-        hearted.tap()
-        XCTAssertTrue(any["cullMonth.cell.ui-00"].waitForExistence(timeout: 15), "the new heart is in the pile")
+        openGrid(app)
+        let hearts = app.buttons["grid.filter.favourites"]
+        XCTAssertTrue(hearts.waitForExistence(timeout: 15))
+        hearts.tap()
+        let cell = any["grid.cell.ui-00"]
+        XCTAssertTrue(cell.waitForExistence(timeout: 15), "the new heart is among the hearts")
         XCTAssertTrue(any["badge.pending.ui-00"].exists, "and still pending")
 
-        let cullGroup = app.buttons["cullMonth.cullGroup"]
-        XCTAssertTrue(reveal(cullGroup, in: app))
-        cullGroup.tap()
+        cell.tap()
         XCTAssertTrue(any["cull.photo.ui-00"].waitForExistence(timeout: 20))
         dismissTheGuide(app)
 
-        // The hearted pile holds only photos that were looked at, so the server's own favourites
-        // (ui-03, ui-07, ui-11) are still in "to look at": the pile is the one new heart, and
-        // passing it ends the Session.
-        any["cull.zone.next"].tap()
+        // The hearts are the new one and the server's own (ui-03, ui-07, ui-11): passing all
+        // four ends the Session.
+        for _ in 0..<4 { any["cull.zone.next"].tap() }
         XCTAssertTrue(any["cull.endCard"].waitForExistence(timeout: 10), "the end card closes the Session")
 
         let push = app.buttons["cull.pushNow"]
@@ -710,7 +723,6 @@ final class PushSmokeTests: XCTestCase {
         attach(app.screenshot(), named: "end-card-after-push")
 
         app.buttons["cull.endDone"].tap()
-        XCTAssertTrue(any["cullMonth"].waitForExistence(timeout: 15))
         backToHome(app)
         openGrid(app)
         XCTAssertTrue(
@@ -794,7 +806,6 @@ final class TidyUpSmokeTests: XCTestCase {
 
         let any = app.descendants(matching: .any)
         app.buttons["cull.endDone"].tap()
-        XCTAssertTrue(any["cullMonth"].waitForExistence(timeout: 20))
         backToHome(app)
 
         let sentence = any["home.panel.sentence"]
@@ -1215,8 +1226,20 @@ final class OnboardingAndSelfDrivingSmokeTests: XCTestCase {
         )
     }
 
+    /// A pull down closes the viewer while culling too, like any full-screen photo on iOS.
+    func testAPullDownClosesTheViewer() {
+        let app = launchAndLetItSyncItself(["-FastCulliNoAutoPush"])
+        startCulling(app)
+
+        let any = app.descendants(matching: .any)
+        XCTAssertTrue(any["cull.photo.ui-00"].waitForExistence(timeout: 20))
+        app.swipeDown()
+        XCTAssertTrue(app.buttons["home.primary"].waitForExistence(timeout: 10), "back on Home")
+        XCTAssertFalse(any["cull.photo.ui-00"].exists)
+    }
+
     /// The details sheet, from the info button: the file, the camera and the lens as Immich
-    /// wrote them down. A swipe up opens the same sheet.
+    /// wrote them down.
     func testTheInfoButtonShowsWhatTheCameraWroteDown() {
         let app = launchAndLetItSyncItself(["-FastCulliNoAutoPush"])
         startCulling(app)
@@ -1264,17 +1287,15 @@ final class OnboardingAndSelfDrivingSmokeTests: XCTestCase {
         let any = app.descendants(matching: .any)
         XCTAssertTrue(any["grid.cell.ui-03"].waitForExistence(timeout: 25))
         XCTAssertTrue(any["badge.server.ui-03"].exists)
-        any["grid.cell.ui-03"].press(forDuration: 1.2)
+        // Holding a thumbnail selects it, without Select first.
+        any["grid.cell.ui-03"].press(forDuration: 1.0)
+        XCTAssertTrue(any["grid.selectionBar"].waitForExistence(timeout: 8), "holding a photo starts selecting")
+        XCTAssertTrue(any["grid.selected.ui-03"].exists, "with that photo selected")
+        attach(app.screenshot(), named: "grid-hold-to-select")
 
-        let byIdentifier = app.buttons["grid.toggleFavourite.ui-03"]
-        if byIdentifier.waitForExistence(timeout: 8) {
-            attach(app.screenshot(), named: "grid-context-menu")
-            byIdentifier.tap()
-        } else {
-            let byLabel = app.buttons["Remove favourite"]
-            XCTAssertTrue(byLabel.waitForExistence(timeout: 8), "the context menu offers to remove it")
-            byLabel.tap()
-        }
+        let favourite = app.buttons["grid.bulkFavourite"]
+        XCTAssertTrue(favourite.waitForExistence(timeout: 8))
+        favourite.tap()
 
         XCTAssertTrue(
             any["badge.pending.ui-03"].waitForExistence(timeout: 20),
@@ -1282,49 +1303,31 @@ final class OnboardingAndSelfDrivingSmokeTests: XCTestCase {
         )
     }
 
-    // MARK: - The month start card
+    // MARK: - Straight into culling
 
-    func testPickingAMonthShowsWhatIsLeftBeforeItStartsAnything() {
+    func testContinueGoesStraightIntoThePhotos() {
         let app = launchAndLetItSyncItself(["-FastCulliNoAutoPush"])
 
-        // The ribbon column and the panel agree on the month; the primary opens its start card.
         let column = app.descendants(matching: .any)["home.ribbon.month.\(currentMonthString)"]
         XCTAssertTrue(column.waitForExistence(timeout: 10))
         column.tap()
-        openMonthCard(app)
+        tapCullOnHome(app)
 
         let any = app.descendants(matching: .any)
-        XCTAssertTrue(app.buttons["cullMonth.resume"].waitForExistence(timeout: 20), "a month opens on its own start card")
-        XCTAssertEqual(app.buttons["cullMonth.resume"].label, "Start culling")
-        XCTAssertTrue(any["cullMonth.counts"].exists, "which says how far through it you are")
-        XCTAssertTrue(any["cullMonth.groups"].exists, "and splits the month into piles")
-        XCTAssertTrue(any["cullMonth.cell.ui-00"].waitForExistence(timeout: 20), "with the photos of the pile you are looking at")
-        XCTAssertFalse(any["cull.photo.ui-00"].exists, "and does not drop you into a Session under your thumb")
-        attach(app.screenshot(), named: "cull-month")
-
-        app.buttons["cullMonth.resume"].tap()
-        XCTAssertTrue(any["cull.photo.ui-00"].waitForExistence(timeout: 20), "starting is a separate, deliberate tap")
-    }
-
-    func testTheStartCardMovesAPhotoIntoTheHeartedPileAfterASession() {
-        let app = launchAndLetItSyncItself(["-FastCulliNoAutoPush"])
-        startCulling(app)
-
-        let any = app.descendants(matching: .any)
+        XCTAssertTrue(any["cull.photo.ui-00"].waitForExistence(timeout: 20), "one tap from Home to the first photo")
+        dismissTheGuide(app)
         any["cull.zone.toggle"].tap()
         XCTAssertTrue(any["badge.pending.ui-00"].waitForExistence(timeout: 15))
         any["cull.zone.next"].tap()
         XCTAssertTrue(any["cull.photo.ui-01"].waitForExistence(timeout: 15))
         leaveTheViewer(app)
 
-        let hearted = app.buttons["cullMonth.group.hearted"]
-        XCTAssertTrue(hearted.waitForExistence(timeout: 20), "the piles are on the start card")
-        hearted.tap()
-        XCTAssertTrue(any["cullMonth.cell.ui-00"].waitForExistence(timeout: 20), "the photo you kept is in the hearted pile")
-        XCTAssertTrue(
-            waitUntil(timeout: 10) { app.buttons["cullMonth.resume"].label.hasPrefix("Continue at photo 2") },
-            "and the card offers to continue where the Session stopped"
-        )
-        attach(app.screenshot(), named: "cull-month-hearted")
+        let primary = app.buttons["home.primary"]
+        XCTAssertTrue(waitUntil(timeout: 15) { primary.label.hasPrefix("Continue") }, "got \(primary.label)")
+        primary.tap()
+        // The note shows for about two seconds, so look for it first.
+        XCTAssertTrue(any["cull.continuingNote"].waitForExistence(timeout: 20), "Continue says it picked up part way in")
+        XCTAssertTrue(any["cull.photo.ui-01"].waitForExistence(timeout: 20), "at the photo you stopped on")
+        attach(app.screenshot(), named: "continue-straight-in")
     }
 }

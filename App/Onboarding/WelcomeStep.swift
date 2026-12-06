@@ -34,7 +34,7 @@ struct WelcomeStep: View {
                     featureRow(
                         symbol: "hand.tap",
                         title: "Built for two thumbs",
-                        detail: "One thumb hearts, the other moves on. Swipe down to mark unwanted shots."
+                        detail: "One thumb hearts, the other moves on. Swipe up to toss unwanted shots."
                     )
                     featureRow(
                         symbol: "shield.checkered",

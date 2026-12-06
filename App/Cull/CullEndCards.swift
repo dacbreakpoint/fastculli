@@ -8,9 +8,9 @@ struct CullEndCard: View {
     var onContinue: (MonthKey) -> Void
     /// Local mode: open the Deletion Review screen from the end card.
     var onReviewDeletions: (() -> Void)? = nil
-    /// Leave the viewer and the month card behind and land on Home.
+    /// Leave the viewer and land on Home.
     var onDone: () -> Void
-    /// Close the viewer onto the month card.
+    /// Close the viewer onto the screen it was opened from.
     var onClose: () -> Void
 
     @Environment(AppEnvironment.self) private var environment

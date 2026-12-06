@@ -38,7 +38,11 @@ final class LocalHomeViewModel {
 
     var today: MonthKey { environment.dateSource.currentMonth }
 
-    var authorization: LocalAuthorizationStatus { snapshot.authorization }
+    /// Before the first read the snapshot is a blank one that says "not asked yet", which drew the
+    /// permission card for a moment on every launch. PhotoKit answers this one at once, so ask it.
+    var authorization: LocalAuthorizationStatus {
+        hasLoaded ? snapshot.authorization : environment.localLibrary.authorizationStatus()
+    }
 
     var eyebrow: String {
         guard authorization.canReadPhotos else { return "Photos on this \(DeviceWord.current)" }
@@ -149,15 +153,16 @@ final class LocalHomeViewModel {
         }
     }
 
+    /// Deletes every photo marked for deletion, or only `ids` when a few were selected.
     @discardableResult
-    func deleteAllFlagged() async -> Int {
+    func deleteAllFlagged(ids: [String]? = nil) async -> Int {
         guard !deletingPhotos, !snapshot.flaggedForDeletion.isEmpty else { return 0 }
         deletingPhotos = true
         errorMessage = nil
         notice = nil
         defer { deletingPhotos = false }
         do {
-            let deleted = try await environment.localStore.deleteFlaggedAssets()
+            let deleted = try await environment.localStore.deleteFlaggedAssets(ids: ids)
             await refresh()
             if deleted > 0 {
                 notice = "Moved \(Plural.photos(deleted)) to Recently Deleted."
@@ -172,6 +177,18 @@ final class LocalHomeViewModel {
     func unflagForDeletion(_ id: String) async {
         do {
             try await environment.localStore.setFlaggedForDeletion(false, for: id)
+            await refresh()
+        } catch {
+            errorMessage = describe(error)
+        }
+    }
+
+    /// Marks or unmarks several photos at once, for a selection.
+    func setFlaggedForDeletion(_ flagged: Bool, ids: some Collection<String>) async {
+        do {
+            for id in ids {
+                try await environment.localStore.setFlaggedForDeletion(flagged, for: id)
+            }
             await refresh()
         } catch {
             errorMessage = describe(error)

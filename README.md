@@ -31,7 +31,7 @@ Your camera roll fills up faster than you sort it. **Culling** is going through 
     </td>
     <td width="55%">
       <h3>Thumb zones instead of buttons</h3>
-      <p>The whole screen is the control, and each thumb has its job: your left thumb hearts and goes back, your right thumb moves on (left-handed? mirror the zones in Settings). Tap the <b>right half</b> for the next photo, <b>top-left</b> to heart it, <b>bottom-left</b> to go back, and <b>swipe down</b> to mark it for deletion.</p>
+      <p>The whole screen is the control, and each thumb has its job: your left thumb hearts and goes back, your right thumb moves on (left-handed? mirror the zones in Settings). Tap the <b>right half</b> for the next photo, <b>top-left</b> to heart it, <b>bottom-left</b> to go back, <b>swipe up</b> to mark it for deletion, and swipe down to close.</p>
       <p>The first time you open a month, the zones are drawn over the photo, so you learn them in one look.</p>
     </td>
   </tr>

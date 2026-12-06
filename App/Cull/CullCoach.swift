@@ -45,7 +45,7 @@ struct CullCoach: View {
             VStack(spacing: 8) {
                 Spacer()
                 if session.allowsDeletion {
-                    caption("Swipe down or tap trash to mark for deletion")
+                    caption("Swipe up or tap trash to mark for deletion")
                 }
                 caption("Tap anywhere to begin")
                     .padding(.bottom, 36)

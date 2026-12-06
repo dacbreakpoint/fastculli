@@ -46,7 +46,10 @@ struct GridMiniRibbon: View {
 
         return VStack(alignment: .leading, spacing: 4) {
             HStack(spacing: 4) {
-                Text(MonthText.short(column.month))
+                // Another year than the month on screen says which: "Dec 1998", not a bare "Dec".
+                Text(column.month.year == selected.year
+                     ? MonthText.short(column.month)
+                     : MonthText.shortWithYear(column.month))
                     .scaledFont(12, weight: .semibold)
                     .foregroundStyle(isSelected ? Theme.violetInk : Theme.ink)
                 if column.isDone {

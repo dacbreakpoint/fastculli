@@ -13,6 +13,7 @@ extension GridFilter {
         case .all: return "All"
         case .unreviewed: return "Not looked at"
         case .favourites: return "Hearts"
+        case .passed: return "Passed"
         case .toDelete: return "To delete"
         }
     }
@@ -22,6 +23,7 @@ extension GridFilter {
         case .all: return nil
         case .unreviewed: return "circle.dashed"
         case .favourites: return "heart.fill"
+        case .passed: return "checkmark"
         case .toDelete: return "trash"
         }
     }
@@ -179,6 +181,32 @@ final class GridViewModel {
         } else {
             selectedIds.insert(photoId)
         }
+    }
+
+    // MARK: Long-press and slide
+
+    private var dragSelection: DragSelection?
+
+    /// The finger stayed down on a thumbnail: selection starts there, without Select first.
+    func beginDragSelection(at photoId: String) {
+        if !isSelecting {
+            isSelecting = true
+            selectedIds.removeAll()
+        }
+        let drag = DragSelection(anchorId: photoId, order: order.map(\.id), selected: selectedIds)
+        dragSelection = drag
+        selectedIds = drag.selection(over: photoId, order: order.map(\.id))
+    }
+
+    /// The finger slid over another thumbnail, or off the grid (nil keeps the last range).
+    func extendDragSelection(over photoId: String?) {
+        guard let dragSelection, let photoId else { return }
+        let next = dragSelection.selection(over: photoId, order: order.map(\.id))
+        if next != selectedIds { selectedIds = next }
+    }
+
+    func endDragSelection() {
+        dragSelection = nil
     }
 
     func toggleSelectAllVisible() {
@@ -475,16 +503,18 @@ final class GridViewModel {
         days = GridGrouping.sections(from: photos + arriving, filter: filter).first?.days ?? []
     }
 
-    /// The same columns Home's ribbon draws, minus the months there is no reason to hop to:
-    /// whatever holds previews or pending verdicts, and the month on screen.
+    /// The same columns Home's ribbon draws, minus the months there is no reason to hop to
+    /// (whatever holds previews or pending verdicts, and the month on screen), and only the
+    /// ones around the month on screen.
     private static func miniColumns(
         today: MonthKey,
         summaries: [ScopeSummary],
         showing: MonthKey
     ) -> [RibbonColumn] {
         let model = RibbonModel(today: today, summaries: summaries, counts: [])
-        return model.columns.filter {
+        let worthAHop = model.columns.filter {
             $0.isLocal || $0.pending > 0 || $0.month == showing
         }
+        return MonthNeighbours.around(showing, in: worthAHop, key: \.month)
     }
 }

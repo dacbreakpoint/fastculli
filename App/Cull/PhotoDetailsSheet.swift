@@ -1,8 +1,7 @@
 import SwiftUI
 
 /// What the camera wrote down about the photo on screen, in the three groups the Immich app
-/// uses: the file, the camera, the lens. Slides up from the viewer on a swipe up or the info
-/// button; half a screen, dark like the viewer, and gone with a pull down.
+/// uses: the file, the camera, the lens. Slides up from the viewer on the info button; half a screen, dark like the viewer, and gone with a pull down.
 ///
 /// The database knows the dimensions and the time; everything else comes from the server on
 /// demand and is kept for the Session. Offline, the sheet says so under what it does know.

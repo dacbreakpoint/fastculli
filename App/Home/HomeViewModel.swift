@@ -285,7 +285,8 @@ final class HomeViewModel {
         for column in ribbon.columns.reversed() {
             if panelState(for: column.month).asksForSomething { return column.month }
         }
-        return today
+        // Nothing asks: the newest month that has photos at all, not an empty current month.
+        return ribbon.columns.last { ($0.total ?? 0) > 0 }?.month ?? today
     }
 
     // MARK: - Picking months

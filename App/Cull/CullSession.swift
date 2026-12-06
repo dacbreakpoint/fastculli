@@ -404,9 +404,10 @@ final class CullSession {
     private func persistCursor() {
         guard !readOnly, let month = currentMonth, let current else { return }
         let indexInMonth = rows.filter { $0.month == month }.firstIndex { $0.id == current.id } ?? 0
+        let cursor = SavedCursor(photoId: current.id, index: indexInMonth)
         let backend = self.backend
         Task {
-            await backend.saveCursorIndex(indexInMonth, for: month)
+            await backend.saveCursor(cursor, for: month)
         }
     }
 

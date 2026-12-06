@@ -6,8 +6,9 @@ protocol CullBackend: Sendable {
     var source: PhotoSource { get }
 
     func photos(in month: MonthKey) async -> [PhotoRow]
-    func cursorIndex(for month: MonthKey) async -> Int
-    func saveCursorIndex(_ index: Int, for month: MonthKey) async
+    /// Where this month was left. Pass it to `ContinuePoint` together with the month's photos.
+    func savedCursor(for month: MonthKey) async -> SavedCursor
+    func saveCursor(_ cursor: SavedCursor, for month: MonthKey) async
 
     func recordDecision(_ decision: VerdictBook.Decision, for id: String) async throws -> VerdictBook.Entry
     func clearVerdict(for id: String) async throws
