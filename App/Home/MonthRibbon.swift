@@ -181,13 +181,15 @@ struct MonthRibbon: View {
         let isSelected = !hollowOnly && selected == month
         let isPicked = column?.isPicked == true
         let isDone = !hollowOnly && column?.isDone == true
-        let isLocal = showsLocalGlyph && !hollowOnly && column?.isLocal == true
+        let isPartiallyLocal = !hollowOnly && column?.isPartiallyLocal == true
+        let isLocal = showsLocalGlyph && !hollowOnly && column?.isLocal == true && !isPartiallyLocal
         let isArriving = !hollowOnly && column?.isArriving == true
+        let isIncomplete = isArriving || isPartiallyLocal
 
         let progress: Double = {
             guard let column, let t = column.total, t > 0 else { return 0 }
             if hollowOnly { return 0 }
-            if column.isArriving {
+            if column.isArriving || column.isPartiallyLocal {
                 return min(1, Double(column.local) / Double(t))
             }
             return min(1, Double(column.reviewed) / Double(t))
@@ -205,7 +207,7 @@ struct MonthRibbon: View {
                     isDone: isDone,
                     isLocal: isLocal,
                     isDownloading: column?.isDownloading == true,
-                    isWaiting: column?.isWaiting == true
+                    isWaiting: column?.isWaiting == true || isPartiallyLocal
                 )
             }
 
@@ -239,10 +241,16 @@ struct MonthRibbon: View {
         .overlay(
             RoundedRectangle(cornerRadius: 12)
                 .strokeBorder(
-                    tileStrokeColor(isSelected: isSelected, isPicked: isPicked, isArriving: isArriving, isDone: isDone),
+                    tileStrokeColor(
+                        isSelected: isSelected,
+                        isPicked: isPicked,
+                        isArriving: isArriving,
+                        isPartiallyLocal: isPartiallyLocal,
+                        isDone: isDone
+                    ),
                     style: StrokeStyle(
-                        lineWidth: (isSelected || isPicked || isArriving) ? 1.8 : 1,
-                        dash: isArriving ? [4, 3] : []
+                        lineWidth: (isSelected || isPicked || isIncomplete) ? 1.8 : 1,
+                        dash: isIncomplete ? [4, 3] : []
                     )
                 )
         )
@@ -307,9 +315,18 @@ struct MonthRibbon: View {
         return Theme.panel
     }
 
-    private func tileStrokeColor(isSelected: Bool, isPicked: Bool, isArriving: Bool, isDone: Bool) -> Color {
+    private func tileStrokeColor(
+        isSelected: Bool,
+        isPicked: Bool,
+        isArriving: Bool,
+        isPartiallyLocal: Bool,
+        isDone: Bool
+    ) -> Color {
         if isSelected || isPicked || isArriving {
             return Theme.violet
+        }
+        if isPartiallyLocal {
+            return Theme.quiet
         }
         if isDone {
             return Theme.ok.opacity(0.35)
@@ -381,13 +398,18 @@ struct MonthRibbon: View {
             if column.hearted > 0 {
                 parts.append(Plural.hearts(column.hearted))
             }
-            if showsLocalGlyph && column.isLocal {
-                parts.append("on this device")
-            }
             if column.isDownloading {
                 parts.append("downloading")
             } else if column.isWaiting {
                 parts.append("waiting")
+            } else if column.isPartiallyLocal {
+                if let total = column.total {
+                    parts.append("partially downloaded, \(column.local) of \(total) here")
+                } else {
+                    parts.append("partially downloaded")
+                }
+            } else if showsLocalGlyph && column.isLocal {
+                parts.append("on this device")
             }
         }
         if column.isPicked {

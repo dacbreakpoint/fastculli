@@ -146,6 +146,9 @@ extension RibbonColumn {
         if isWaiting {
             return "Waits for the network, \(local) of \(total) here."
         }
+        if isPartiallyLocal {
+            return "Partially downloaded, \(local) of \(total) here."
+        }
         if isGone {
             return "Culled. The previews have gone back."
         }

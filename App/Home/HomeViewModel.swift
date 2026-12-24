@@ -190,10 +190,10 @@ final class HomeViewModel {
         return (local.count, local.reduce(0) { $0 + $1.localCount }, local.reduce(0) { $0 + $1.bytes })
     }
 
-    /// The months on their way to this phone, newest first, as the panel would put them:
-    /// "July: 88 of 288 here".
+    /// The months on their way to this phone (or partially downloaded), newest first, as the
+    /// panel would put them: "July: 88 of 288 here".
     var arriving: [(month: MonthKey, state: MonthPanelState)] {
-        let months = Set(summaries.filter { $0.queuedCount > 0 }.map(\.key))
+        let months = Set(summaries.filter { $0.queuedCount > 0 || $0.isPartiallyLocal }.map(\.key))
             .union(sync.waitingToStart(summaries))
             .union(sync.state.downloadingMonths)
         return months.sorted(by: >).map { ($0, monthState(for: $0)) }
@@ -269,6 +269,7 @@ final class HomeViewModel {
             wait: waitReason,
             patchy: environment.network.status.patchy,
             asked: summary.map { sync.waitingToStart([$0]).isEmpty == false } ?? false,
+            usableBytes: environment.space.usableBytes,
             estimateBytes: { self.estimateBytes(forPhotos: $0) }
         )
     }

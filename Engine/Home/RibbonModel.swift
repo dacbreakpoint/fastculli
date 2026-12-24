@@ -15,6 +15,8 @@ struct RibbonColumn: Sendable, Equatable, Identifiable {
     var bytes: Int
     /// Previews are here: the bar gets a shelf under it.
     var isLocal: Bool
+    /// Only part of the month is on this phone: previews are still queued, failed, or missing.
+    var isPartiallyLocal = false
     /// A download is running for this month: a dashed violet outline, the arrived part hatched.
     var isDownloading: Bool
     /// Previews are queued, or the month was asked for, and the network says not now: the
@@ -195,6 +197,7 @@ struct RibbonModel: Sendable, Equatable {
                 pending: summary?.pendingCount ?? 0,
                 bytes: summary?.bytes ?? 0,
                 isLocal: (summary?.localCount ?? 0) > 0,
+                isPartiallyLocal: summary?.isPartiallyLocal ?? false,
                 isDownloading: downloading.contains(item.month),
                 isWaiting: waiting.contains(item.month) && !downloading.contains(item.month),
                 isDone: summary?.isDone ?? false,

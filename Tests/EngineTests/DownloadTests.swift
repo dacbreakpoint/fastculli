@@ -15,6 +15,29 @@ private final class ProgressBox: @unchecked Sendable {
     func record(_ progress: DownloadEngine.Progress) { lock.withLock { _values.append(progress) } }
 }
 
+/// Counts writes so a test can throw an out-of-space error on a specific write (e.g. a
+/// thumbnail after its preview already landed) without racing across tasks.
+private final class WriteLimitBox: @unchecked Sendable {
+    private let lock = NSLock()
+    private var writes = 0
+    let failAfter: Int
+    let error: any Error
+
+    init(failAfter: Int, error: any Error = CocoaError(.fileWriteOutOfSpace)) {
+        self.failAfter = failAfter
+        self.error = error
+    }
+
+    func write(_ data: Data, to url: URL) throws {
+        let shouldFail: Bool = lock.withLock {
+            writes += 1
+            return writes > failAfter
+        }
+        if shouldFail { throw error }
+        try data.write(to: url, options: .atomic)
+    }
+}
+
 final class DownloadTests: EngineTestCase {
 
     private func enumerator(pageSize: Int = 1000) -> Enumerator {
@@ -31,13 +54,14 @@ final class DownloadTests: EngineTestCase {
         concurrency: Int = 5,
         retryLimit: Int = 3,
         previewsOverCellular: Bool = true,
-        space: (any SpaceProvider)? = nil
+        space: (any SpaceProvider)? = nil,
+        fileStore: FileStore? = nil
     ) -> DownloadEngine {
         DownloadEngine(
             client: client(previewsOverCellular: previewsOverCellular),
             database: database,
             repository: repository,
-            fileStore: fileStore,
+            fileStore: fileStore ?? self.fileStore,
             space: space ?? self.space,
             dateSource: dateSource,
             concurrency: concurrency,
@@ -405,6 +429,139 @@ final class DownloadTests: EngineTestCase {
             try Int.fetchOne(db, sql: "SELECT COUNT(*) FROM localCopy WHERE state = 'queued' AND failed = 0") ?? 0
         }
         XCTAssertGreaterThan(left, 0, "the rest stays queued, ready to resume")
+    }
+
+    func testOutOfSpaceWritePausesImmediatelyWithoutParkingFilesOrLeavingOrphans() async throws {
+        try await prepare(count: 10)
+        // 3 full pairs = 6 writes succeed; the 7th write (preview of item 4) succeeds, then the
+        // 8th write (thumbnail of item 4) hits ENOSPC — simulating a disk that fills up despite
+        // the reserve estimate.
+        let limiter = WriteLimitBox(failAfter: 7, error: CocoaError(.fileWriteOutOfSpace))
+        var limitedStore = fileStore!
+        limitedStore.writeOverride = { data, url in try limiter.write(data, to: url) }
+
+        let limitedEngine = engine(concurrency: 1, fileStore: limitedStore)
+        _ = try await limitedEngine.enqueue(months: [thisMonth])
+        let report = await limitedEngine.run(months: [thisMonth])
+
+        XCTAssertEqual(report.outcome, .pausedForStorage)
+        XCTAssertEqual(report.done, 3)
+        XCTAssertEqual(report.failed, 0, "disk full is not the files' fault: nothing gets parked")
+
+        let copies = try await database.writer.read { db in try LocalCopy.fetchAll(db) }
+        XCTAssertEqual(copies.filter { $0.state == .local }.count, 3)
+        XCTAssertEqual(copies.filter { $0.state == .queued && !$0.failed }.count, 7)
+        XCTAssertEqual(copies.filter { $0.state == .downloading }.count, 0, "nothing left stuck in downloading")
+        XCTAssertFalse(copies.contains { $0.failed }, "no file parked as failed")
+        XCTAssertTrue(copies.allSatisfy { $0.attempts == 0 }, "no retry attempts consumed")
+
+        // The preview for item 4 succeeded before its thumbnail failed; it must be removed so no
+        // untracked orphan stays on the full disk.
+        XCTAssertFalse(
+            fileStore.exists(assetId: "2026-09-03", month: thisMonth, size: .preview),
+            "orphaned preview was cleaned up"
+        )
+        XCTAssertLessThanOrEqual(
+            server.requests(matching: "/thumbnail").count, 8,
+            "stopped immediately instead of retrying all remaining assets three times"
+        )
+
+        let scope = try await repository.scope(thisMonth)
+        XCTAssertNil(scope?.lastSyncAt, "not stamped synced while previews remain queued")
+        let summary = try await repository.scopeSummaries().first { $0.key == thisMonth }
+        XCTAssertEqual(summary?.isPartiallyLocal, true)
+        XCTAssertEqual(summary?.isFullyLocal, false)
+        XCTAssertEqual(summary?.localCount, 3)
+        XCTAssertEqual(summary?.queuedCount, 7)
+
+        // Once space is freed, running the queue finishes the remaining 7 cleanly.
+        server.resetRecording()
+        let resumed = await engine(concurrency: 1).run(months: [thisMonth])
+        XCTAssertEqual(resumed.outcome, .finished)
+        XCTAssertEqual(resumed.done, 7)
+        XCTAssertEqual(server.requests(matching: "/thumbnail").count, 7 * 2)
+        let after = try await repository.scopeSummaries().first { $0.key == thisMonth }
+        XCTAssertEqual(after?.isFullyLocal, true)
+        XCTAssertEqual(after?.isPartiallyLocal, false)
+    }
+
+    func testZeroBytePreviewOnDiskIsReconciledBackToQueue() async throws {
+        try await prepare(count: 3)
+        let engine = engine()
+        _ = try await engine.enqueue(months: [thisMonth])
+        _ = await engine.run(months: [thisMonth])
+
+        // Truncate one file to 0 bytes, as after an abrupt disk-full crash.
+        let truncated = fileStore.url(assetId: "2026-09-01", month: thisMonth, size: .preview)
+        try Data().write(to: truncated)
+
+        let found = try await engine.reconcileLocal()
+
+        XCTAssertEqual(found, 1)
+        let summary = try await repository.scopeSummaries().first { $0.key == thisMonth }
+        XCTAssertEqual(summary?.localCount, 2)
+        XCTAssertEqual(summary?.queuedCount, 1)
+        XCTAssertEqual(summary?.isPartiallyLocal, true)
+    }
+
+    func testStuckDownloadingCopiesCountAsQueuedAndPartiallyLocal() async throws {
+        try await prepare(count: 5)
+        let engine = engine()
+        _ = try await engine.enqueue(months: [thisMonth])
+        try await database.writer.write { db in
+            try db.execute(
+                sql: "UPDATE localCopy SET state = 'local' WHERE assetId IN ('2026-09-00', '2026-09-01')"
+            )
+            try db.execute(
+                sql: "UPDATE localCopy SET state = 'downloading' WHERE assetId IN ('2026-09-02', '2026-09-03', '2026-09-04')"
+            )
+        }
+
+        let summary = try await repository.scopeSummaries().first { $0.key == thisMonth }
+        XCTAssertEqual(summary?.localCount, 2)
+        XCTAssertEqual(summary?.queuedCount, 3, "in-flight rows stuck in downloading must not vanish from the queue")
+        XCTAssertEqual(summary?.isPartiallyLocal, true)
+        XCTAssertEqual(summary?.isFullyLocal, false)
+    }
+
+    func testCancellingARunLeavesNothingStuckInDownloadingAndPersistsCancelledRun() async throws {
+        try await prepare(count: 10)
+        server.inject(.delay(0.15), forPathContaining: "/thumbnail")
+        let engine = engine(concurrency: 3)
+        _ = try await engine.enqueue(months: [thisMonth])
+
+        let box = CancelBox()
+        box.task = Task {
+            await engine.run(months: [thisMonth]) { progress in
+                if progress.done >= 2 { box.task?.cancel() }
+            }
+        }
+        let report = await box.task!.value
+        XCTAssertEqual(report.outcome, .cancelled)
+
+        let copies = try await database.writer.read { db in try LocalCopy.fetchAll(db) }
+        XCTAssertEqual(copies.filter { $0.state == .downloading }.count, 0, "cancelled siblings returned to queued")
+        XCTAssertGreaterThan(copies.filter { $0.state == .queued && !$0.failed }.count, 0)
+
+        let run = try await repository.runs().first
+        XCTAssertEqual(run?.outcome, .cancelled, "run outcome was persisted despite task cancellation")
+        XCTAssertNotNil(run?.finishedAt)
+    }
+
+    func testIsOutOfSpaceRecognizesDiskFullErrors() {
+        XCTAssertTrue(DownloadEngine.isOutOfSpace(CocoaError(.fileWriteOutOfSpace)))
+        XCTAssertTrue(DownloadEngine.isOutOfSpace(POSIXError(.ENOSPC)))
+        XCTAssertTrue(DownloadEngine.isOutOfSpace(POSIXError(.EDQUOT)))
+        let wrapped = NSError(
+            domain: NSCocoaErrorDomain,
+            code: NSFileWriteUnknownError,
+            userInfo: [NSUnderlyingErrorKey: NSError(domain: NSPOSIXErrorDomain, code: Int(ENOSPC))]
+        )
+        XCTAssertTrue(DownloadEngine.isOutOfSpace(wrapped))
+        XCTAssertTrue(DownloadEngine.isOutOfSpace(DatabaseError(resultCode: .SQLITE_FULL, message: "database or disk is full")))
+
+        XCTAssertFalse(DownloadEngine.isOutOfSpace(CocoaError(.fileNoSuchFile)))
+        XCTAssertFalse(DownloadEngine.isOutOfSpace(ImmichError.http(status: 500, path: "/api/assets/1/thumbnail", body: "")))
     }
 
     // MARK: - Wi-Fi

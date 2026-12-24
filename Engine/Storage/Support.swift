@@ -61,8 +61,23 @@ struct DeviceSpaceProvider: SpaceProvider {
     }
 
     var freeBytes: Int64 {
-        let values = try? url.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey])
-        return values?.volumeAvailableCapacityForImportantUsage ?? 0
+        // Previews are re-downloadable, non-critical files stored in Application Support (not
+        // purgeable Caches). `importantUsage` includes aggressive purgeable space that iOS may not
+        // reclaim fast enough during bulk writes, causing ENOSPC before the reserve trips. Prefer
+        // opportunistic capacity, falling back to immediate capacity, then important usage.
+        let keys: Set<URLResourceKey> = [
+            .volumeAvailableCapacityForOpportunisticUsageKey,
+            .volumeAvailableCapacityKey,
+            .volumeAvailableCapacityForImportantUsageKey,
+        ]
+        guard let values = try? url.resourceValues(forKeys: keys) else { return 0 }
+        if let opportunistic = values.volumeAvailableCapacityForOpportunisticUsage {
+            return opportunistic
+        }
+        if let immediate = values.volumeAvailableCapacity {
+            return Int64(immediate)
+        }
+        return values.volumeAvailableCapacityForImportantUsage ?? 0
     }
 
     var capacityBytes: Int64 {

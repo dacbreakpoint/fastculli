@@ -18,6 +18,7 @@ final class MonthPanelStateTests: XCTestCase {
         local: Int,
         unreviewedLocal: Int? = nil,
         queued: Int = 0,
+        failed: Int = 0,
         reviewed: Int = 0,
         favourites: Int = 0,
         pending: Int = 0,
@@ -34,7 +35,7 @@ final class MonthPanelStateTests: XCTestCase {
             localCount: local,
             unreviewedLocalCount: unreviewedLocal ?? max(0, local - reviewed),
             queuedCount: queued,
-            failedCount: 0,
+            failedCount: failed,
             reviewedCount: reviewed,
             favouriteCount: favourites,
             pendingCount: pending,
@@ -51,7 +52,8 @@ final class MonthPanelStateTests: XCTestCase {
         downloading: Bool = false,
         wait: ResumePolicy.Wait? = nil,
         patchy: Bool = false,
-        asked: Bool = false
+        asked: Bool = false,
+        usableBytes: Int64? = nil
     ) -> MonthPanelState {
         MonthPanelState(
             summary: summary,
@@ -60,6 +62,7 @@ final class MonthPanelStateTests: XCTestCase {
             wait: wait,
             patchy: patchy,
             asked: asked,
+            usableBytes: usableBytes,
             estimateBytes: estimate
         )
     }
@@ -213,6 +216,44 @@ final class MonthPanelStateTests: XCTestCase {
         XCTAssertEqual(state, .paused(local: 100, total: 288))
         XCTAssertEqual(state.primaryTitle, "Download 188 more")
         XCTAssertTrue(state.gridEnabled)
+        XCTAssertEqual(state.arrival?.fraction ?? 0, 100.0 / 288.0, accuracy: 0.0001)
+        XCTAssertEqual(state.arrival?.waiting, true)
+    }
+
+    func testAHalfDownloadedMonthWithParkedFailuresDoesNotReadAsFreshOrComplete() {
+        let state = state(
+            summary(august, assetCount: 500, local: 180, unreviewedLocal: 180, queued: 0, failed: 320, reviewed: 0)
+        )
+
+        XCTAssertEqual(state, .paused(local: 180, total: 500, cause: .failed(320)))
+        XCTAssertEqual(state.primaryTitle, "Download 320 more")
+        XCTAssertEqual(state.primary, .download)
+        XCTAssertTrue(state.sentence.contains("180 of 500"))
+        XCTAssertTrue(state.sentence.contains("320 previews failed"))
+        XCTAssertEqual(state.arrival?.fraction ?? 0, 180.0 / 500.0, accuracy: 0.0001)
+    }
+
+    func testAHalfDownloadedMonthWithoutEnoughSpaceReportsStoragePause() {
+        // 320 remaining photos at 250 KB each need 80 MB; only 10 MB usable above reserve.
+        let state = state(
+            summary(august, assetCount: 500, local: 180, unreviewedLocal: 180, queued: 320),
+            usableBytes: 10_000_000
+        )
+
+        XCTAssertEqual(state, .paused(local: 180, total: 500, cause: .storage(shortfallBytes: 70_000_000)))
+        XCTAssertEqual(state.primaryTitle, "Download 320 more")
+        XCTAssertTrue(state.sentence.contains("paused for storage"))
+        XCTAssertTrue(state.tail?.contains("Paused for storage") == true)
+        XCTAssertTrue(state.tertiary(wifiOnly: true)?.contains("Storage") == true)
+    }
+
+    func testAHalfDownloadedMonthWithMissingUnreviewedCopiesReadsAsPaused() {
+        let state = state(
+            summary(august, assetCount: 500, local: 180, unreviewedLocal: 180, queued: 0, failed: 0, reviewed: 0)
+        )
+
+        XCTAssertEqual(state, .paused(local: 180, total: 500, cause: .incomplete))
+        XCTAssertEqual(state.primaryTitle, "Download 320 more")
     }
 
     func testAHalfArrivedMonthCountsOnlyThePhotosTheServerStillHas() {

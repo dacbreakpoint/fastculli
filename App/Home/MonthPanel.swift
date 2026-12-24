@@ -18,9 +18,18 @@ enum MonthPanelState: Equatable {
     /// Previews are queued, or the month was asked for, and the network says not now. They
     /// resume on their own; what has arrived can be culled meanwhile.
     case waiting(local: Int, total: Int, hearts: Int = 0, reason: ResumePolicy.Wait)
-    /// Some previews came down, the rest is queued and nothing is running, though nothing
-    /// stands in its way (it was paused, say).
-    case paused(local: Int, total: Int)
+    /// Why a partially downloaded month is standing still rather than finishing right now.
+    enum PauseCause: Equatable {
+        /// Previews are queued or un-downloaded; tap Download more (or let resume finish them).
+        case incomplete
+        /// Previews failed after retries and are parked.
+        case failed(Int)
+        /// Not enough room above the storage reserve for the remaining previews.
+        case storage(shortfallBytes: Int64)
+    }
+
+    /// Some previews came down, the rest is still on the server and nothing is running.
+    case paused(local: Int, total: Int, cause: PauseCause = .incomplete)
     /// On this phone, nothing looked at yet. `hearts` are the favourites Immich already holds.
     case fresh(local: Int, hearts: Int, bytes: Int)
     case inProgress(reviewed: Int, local: Int, hearts: Int, bytes: Int)
@@ -61,6 +70,7 @@ enum MonthPanelState: Equatable {
         wait: ResumePolicy.Wait? = nil,
         patchy: Bool = false,
         asked: Bool = false,
+        usableBytes: Int64? = nil,
         estimateBytes: (Int) -> Int
     ) {
         // A 0 the sync wrote onto a month whose photos are in the database is not a count.
@@ -107,11 +117,24 @@ enum MonthPanelState: Equatable {
             }
             return
         }
-        if summary.queuedCount > 0 {
-            if let wait {
+        if summary.isPartiallyLocal {
+            if summary.queuedCount > 0, let wait {
                 self = .waiting(local: summary.localCount, total: reviewable, hearts: hearts, reason: wait)
             } else {
-                self = .paused(local: summary.localCount, total: reviewable)
+                let remaining = max(0, reviewable - summary.localCount)
+                let cause: PauseCause = {
+                    if let usableBytes, remaining > 0 {
+                        let needed = Int64(estimateBytes(remaining))
+                        if needed > usableBytes {
+                            return .storage(shortfallBytes: needed - usableBytes)
+                        }
+                    }
+                    if summary.failedCount > 0 {
+                        return .failed(summary.failedCount)
+                    }
+                    return .incomplete
+                }()
+                self = .paused(local: summary.localCount, total: reviewable, cause: cause)
             }
             return
         }
@@ -194,8 +217,15 @@ enum MonthPanelState: Equatable {
             return "\(local) of \(total) here · \(patchy ? "patchy network, keeps going" : "continues in background")"
         case .waiting(let local, let total, _, let reason):
             return "\(local) of \(total) here · \(reason.title.lowercasedFirst)"
-        case .paused(let local, let total):
-            return "\(local) of \(total) on this phone · \(total - local) still to download, continuing on their own"
+        case .paused(let local, let total, let cause):
+            switch cause {
+            case .storage(let shortfall):
+                return "\(local) of \(total) on this phone · paused for storage, need \(ByteText.short(shortfall)) more free space"
+            case .failed(let count):
+                return "\(local) of \(total) on this phone · \(Plural.previews(count)) failed to download"
+            case .incomplete:
+                return "\(local) of \(total) on this phone · \(total - local) still to download"
+            }
         case .fresh(let local, let hearts, _):
             return hearts > 0
                 ? "\(local) on this phone · \(Plural.hearts(hearts)) on Immich · nothing looked at yet"
@@ -263,7 +293,7 @@ enum MonthPanelState: Equatable {
             return [.photos(count, detail: "on the server"), .estimate(bytes)]
         case .downloading(let local, let total, _, _), .waiting(let local, let total, _, _):
             return [.photos(local, detail: "of \(total.formatted()) here")]
-        case .paused(let local, let total):
+        case .paused(let local, let total, _):
             return [.photos(local, detail: "of \(total.formatted()) here")]
         case .fresh(let local, _, let bytes):
             return [.photos(local), .onPhone(bytes)]
@@ -293,9 +323,15 @@ enum MonthPanelState: Equatable {
             return reason.title
         case .inProgress, .doneLocal:
             return nil
-        case .paused(let local, let total):
-            // Queued previews resume by themselves once the app has a way to the server.
-            return "\(total - local) still to download · continues on its own"
+        case .paused(let local, let total, let cause):
+            switch cause {
+            case .storage(let shortfall):
+                return "Paused for storage · need \(ByteText.short(shortfall)) more free space"
+            case .failed(let count):
+                return "\(Plural.previews(count)) failed to download"
+            case .incomplete:
+                return "\(total - local) still to download"
+            }
         case .fresh:
             return "Nothing looked at yet"
         case .donePending(_, let pending, _, _, _):
@@ -320,7 +356,7 @@ enum MonthPanelState: Equatable {
             return local > 0 ? "Cull the \(local) here" : "Downloading…"
         case .waiting(let local, _, _, let reason):
             return local > 0 ? "Cull the \(local) here" : "Starts on its own \(reason.when)"
-        case .paused(let local, let total): return "Download \(total - local) more"
+        case .paused(let local, let total, _): return "Download \(total - local) more"
         case .fresh: return "Start culling"
         case .inProgress(let reviewed, let local, _, _): return "Continue · \(local - reviewed) left"
         case .donePending(_, let pending, _, _, let wait):
@@ -423,6 +459,15 @@ enum MonthPanelState: Equatable {
         case .waiting(let local, _, _, let reason):
             // With nothing here yet, the sentence in place of the button already says it.
             return local > 0 ? "\(reason.resumes) The \(local) here are ready to cull." : nil
+        case .paused(let local, _, let cause):
+            switch cause {
+            case .storage:
+                return "Free up space or remove previews from another month in Storage. The \(local) here are still available in Grid."
+            case .failed:
+                return "Tap Download to retry the missing previews. The \(local) here are still available in Grid."
+            case .incomplete:
+                return nil
+            }
         case .donePending(_, _, let bytes, _, let wait):
             if let wait {
                 return autoRemove
@@ -469,7 +514,7 @@ enum MonthPanelState: Equatable {
         switch self {
         case .downloading(let local, let total, _, _):
             return total > 0 ? (Double(local) / Double(total), false) : nil
-        case .waiting(let local, let total, _, _):
+        case .waiting(let local, let total, _, _), .paused(let local, let total, _):
             return total > 0 ? (Double(local) / Double(total), true) : nil
         default:
             return nil

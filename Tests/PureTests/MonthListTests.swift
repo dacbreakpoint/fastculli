@@ -9,6 +9,7 @@ final class MonthListTests: XCTestCase {
         total: Int? = 340,
         local: Int = 0,
         reviewed: Int = 0,
+        partiallyLocal: Bool = false,
         downloading: Bool = false,
         waiting: Bool = false,
         done: Bool = false,
@@ -23,6 +24,7 @@ final class MonthListTests: XCTestCase {
             pending: 0,
             bytes: 0,
             isLocal: local > 0,
+            isPartiallyLocal: partiallyLocal,
             isDownloading: downloading,
             isWaiting: waiting,
             isDone: done,
@@ -37,6 +39,7 @@ final class MonthListTests: XCTestCase {
         XCTAssertEqual(column().listSentence, "340 photos on Immich, not on this phone.")
         XCTAssertEqual(column(local: 88, downloading: true).listSentence, "Downloading, 88 of 340 here.")
         XCTAssertEqual(column(local: 88, waiting: true).listSentence, "Waits for the network, 88 of 340 here.")
+        XCTAssertEqual(column(local: 88, partiallyLocal: true).listSentence, "Partially downloaded, 88 of 340 here.")
         XCTAssertEqual(column(local: 340).listSentence, "340 photos on this phone, nothing looked at yet.")
         XCTAssertEqual(column(local: 340, reviewed: 120).listSentence, "120 of 340 looked at.")
         XCTAssertEqual(column(local: 340, reviewed: 340, done: true).listSentence, "Culled. The previews are still on this phone.")

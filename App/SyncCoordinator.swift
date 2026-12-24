@@ -167,13 +167,22 @@ final class SyncCoordinator {
     /// that holds the lock just puts it off to the next time Home appears.
     func recover() async {
         guard !recovered, admits(.local, .everything) else { return }
-        recovered = true
         localClaim = .everything
-        try? await discarder().finishInterruptedDiscards()
-        if let engine = try? makeDownloadEngine() {
-            try? await engine.recoverInFlight()
-            try? await engine.reconcileLocal()
+        var ok = true
+        do {
+            try await discarder().finishInterruptedDiscards()
+        } catch {
+            ok = false
         }
+        if let engine = try? makeDownloadEngine() {
+            do {
+                try await engine.recoverInFlight()
+                try await engine.reconcileLocal()
+            } catch {
+                ok = false
+            }
+        }
+        if ok { recovered = true }
         localClaim = nil
         await jobEnded()
     }
@@ -243,15 +252,49 @@ final class SyncCoordinator {
                 _ = try await engine.enqueue(months: unwalked, includingDiscarded: true)
                 await self.changed()
             }
-            let queued = try await engine.readyCount(months: months)
+            let targets = await self.fittingMonths(from: months, engine: engine)
+            let queued = try await engine.readyCount(months: targets)
             guard queued > 0 else { return }
             await self.dependencies.repository.log(
                 .info, "Resuming \(Plural.previews(queued)) left queued by an earlier run"
             )
             self.say("Downloading \(Plural.previews(queued))…")
-            let report = await self.runInBackground(engine, months: months)
+            let report = await self.runInBackground(engine, months: targets)
             self.tell(report)
         }
+    }
+
+    /// When several months are queued and space is tight, resume whichever months fit instead of
+    /// refusing the whole batch. Partially downloaded months come first (newest first) so a half-
+    /// finished month completes before starting an unstarted one; when none fit, return all months
+    /// so the engine reports the storage refusal as usual.
+    private func fittingMonths(from months: [MonthKey], engine: DownloadEngine) async -> [MonthKey] {
+        let unique = Array(Set(months))
+        guard unique.count > 1 else { return unique }
+        let samples = (try? await dependencies.repository.sizeSamples()) ?? SizeSamples(
+            id: 1, previewCount: 0, previewBytes: 0, thumbnailCount: 0, thumbnailBytes: 0
+        )
+        let summaries = (try? await dependencies.repository.scopeSummaries()) ?? []
+        let localByMonth = Dictionary(uniqueKeysWithValues: summaries.map { ($0.key, $0.localCount) })
+        let ordered = unique.sorted { lhs, rhs in
+            let lhsPartial = (localByMonth[lhs] ?? 0) > 0
+            let rhsPartial = (localByMonth[rhs] ?? 0) > 0
+            if lhsPartial != rhsPartial { return lhsPartial }
+            return lhs > rhs
+        }
+        let usable = dependencies.space.usableBytes
+        var chosen: [MonthKey] = []
+        var usedBytes: Int64 = 0
+        for month in ordered {
+            let count = (try? await engine.readyCount(months: [month])) ?? 0
+            guard count > 0 else { continue }
+            let needed = Int64(Estimator.estimate(assetCount: count, samples: samples).bytes)
+            if usedBytes + needed <= usable {
+                chosen.append(month)
+                usedBytes += needed
+            }
+        }
+        return chosen.isEmpty ? ordered : chosen
     }
 
     /// "Download 288 photos", or a whole pick: pick the months that were never picked, walk the
@@ -387,7 +430,11 @@ final class SyncCoordinator {
             self.say("Downloading \(result.queued) new preview\(result.queued == 1 ? "" : "s")…")
             let download = try self.makeDownloadEngine()
             let report = await self.runInBackground(download, months: [month])
-            self.notice("\(name): \(result.added) new photo\(result.added == 1 ? "" : "s"), \(report.done) downloaded.")
+            if report.outcome == .finished {
+                self.notice("\(name): \(result.added) new photo\(result.added == 1 ? "" : "s"), \(report.done) downloaded.")
+            } else {
+                self.tell(report)
+            }
         }
     }
 
@@ -399,8 +446,13 @@ final class SyncCoordinator {
             guard count > 0 else { return }
             await self.dependencies.repository.log(.info, "Retrying \(count) failed download\(count == 1 ? "" : "s")")
             let months = try await self.dependencies.repository.scopes().map(\.key)
-            let report = await self.runInBackground(engine, months: months)
-            self.notice("\(report.done) of \(count) retried file\(count == 1 ? "" : "s") came down.")
+            let targets = await self.fittingMonths(from: months, engine: engine)
+            let report = await self.runInBackground(engine, months: targets)
+            if report.outcome == .finished {
+                self.notice("\(report.done) of \(count) retried file\(count == 1 ? "" : "s") came down.")
+            } else {
+                self.tell(report)
+            }
         }
     }
 

@@ -22,6 +22,9 @@ final class RibbonModelTests: XCTestCase {
         assetCount: Int,
         reviewable: Int? = nil,
         local: Int,
+        unreviewedLocal: Int? = nil,
+        queued: Int = 0,
+        failed: Int = 0,
         reviewed: Int = 0,
         favourites: Int = 0,
         pending: Int = 0,
@@ -35,9 +38,9 @@ final class RibbonModelTests: XCTestCase {
             assetCount: assetCount,
             reviewableCount: reviewable ?? assetCount,
             localCount: local,
-            unreviewedLocalCount: max(0, local - reviewed),
-            queuedCount: 0,
-            failedCount: 0,
+            unreviewedLocalCount: unreviewedLocal ?? max(0, local - reviewed),
+            queuedCount: queued,
+            failedCount: failed,
             reviewedCount: reviewed,
             favouriteCount: favourites,
             pendingCount: pending,
@@ -327,5 +330,23 @@ final class RibbonModelTests: XCTestCase {
         let model = mockupModel()
 
         XCTAssertEqual(model.columns.filter(\.showsYear).map(\.month.string), ["2026-01"])
+    }
+
+    func testPartiallyDownloadedMonthsAreFlaggedWithoutAffectingTidiedMonthsWithNewPhotos() {
+        let model = RibbonModel(
+            today: today,
+            summaries: [
+                summary(september, serverCount: 5, assetCount: 5, local: 1, unreviewedLocal: 1, reviewed: 4),
+                summary(august, serverCount: 500, assetCount: 500, local: 180, unreviewedLocal: 180, failed: 320),
+                summary(july, serverCount: 300, assetCount: 300, local: 120, unreviewedLocal: 120, queued: 180),
+                summary(june, serverCount: 200, assetCount: 200, local: 200, reviewed: 0),
+            ],
+            counts: []
+        )
+
+        XCTAssertFalse(model.column(for: september)!.isPartiallyLocal, "tidied month with 1 newly arrived photo is complete")
+        XCTAssertTrue(model.column(for: august)!.isPartiallyLocal, "failed previews keep the month marked partial")
+        XCTAssertTrue(model.column(for: july)!.isPartiallyLocal, "queued previews keep the month marked partial")
+        XCTAssertFalse(model.column(for: june)!.isPartiallyLocal, "fully downloaded month is not partial")
     }
 }

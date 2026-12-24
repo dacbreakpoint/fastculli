@@ -85,8 +85,8 @@ struct DownloadEngine: Sendable {
         }
         let missing = local.filter { item in
             guard let month = MonthKey(item.month) else { return false }
-            return !fileStore.exists(assetId: item.id, month: month, size: .preview)
-                || !fileStore.exists(assetId: item.id, month: month, size: .thumbnail)
+            return !fileStore.isUsable(assetId: item.id, month: month, size: .preview)
+                || !fileStore.isUsable(assetId: item.id, month: month, size: .thumbnail)
         }
         guard !missing.isEmpty else { return 0 }
         let now = dateSource.now()
@@ -125,8 +125,8 @@ struct DownloadEngine: Sendable {
                 var count = 0
                 for asset in assets {
                     let existing = try LocalCopy.fetchOne(db, key: asset.id)
-                    let filesPresent = fileStore.exists(assetId: asset.id, month: month, size: .preview)
-                        && fileStore.exists(assetId: asset.id, month: month, size: .thumbnail)
+                    let filesPresent = fileStore.isUsable(assetId: asset.id, month: month, size: .preview)
+                        && fileStore.isUsable(assetId: asset.id, month: month, size: .thumbnail)
 
                     if let existing, existing.state == .local, filesPresent { continue }
                     if !includingDiscarded, existing?.state == .discarded { continue }
@@ -262,13 +262,20 @@ struct DownloadEngine: Sendable {
             }
         }
 
+        // Any child tasks cancelled when the run stopped (Pause, storage limit, network loss) may
+        // have had their DB rollback rejected by GRDB due to task cancellation. Re-queue them from
+        // a fresh uncancelled Task before `finish` inspects the queue.
+        if outcome != .finished {
+            await Task { try? await self.recoverInFlight() }.value
+        }
+
         // Passes ran out with files still queued that only ever met a dead connection.
         if outcome == .finished, let left = try? await readyCount(months: months), left > 0 {
             outcome = .waitingForNetwork
             reason = Self.waitingReason(left)
         }
 
-        failedNow = (try? await failedCount(months: months)) ?? 0
+        failedNow = await Task { (try? await self.failedCount(months: months)) ?? 0 }.value
         if outcome == .finished, failedNow > 0 {
             reason = "\(failedNow) file(s) failed \(retryLimit) times and are parked. Use Retry failed."
         }
@@ -317,6 +324,12 @@ struct DownloadEngine: Sendable {
                 result.current = item.assetId
                 progress(result)
 
+                if item.outOfSpace {
+                    result.stopped = .pausedForStorage
+                    result.reason = "Paused: this device ran out of storage. Free up space to continue."
+                    group.cancelAll()
+                    break
+                }
                 if Task.isCancelled {
                     result.stopped = .cancelled
                     result.reason = "Paused."
@@ -349,6 +362,39 @@ struct DownloadEngine: Sendable {
         var error: String?
         /// The request never reached the server, or was cut off: not the file's fault.
         var unreached = false
+        /// Writing the preview or updating SQLite ran out of disk space.
+        var outOfSpace = false
+    }
+
+    /// True when an error (or any of its underlying errors) indicates the device ran out of disk
+    /// space (`NSFileWriteOutOfSpaceError`, `ENOSPC`, `EDQUOT`, or `SQLITE_FULL`).
+    static func isOutOfSpace(_ error: any Error) -> Bool {
+        if let cocoa = error as? CocoaError, cocoa.code == .fileWriteOutOfSpace {
+            return true
+        }
+        if let posix = error as? POSIXError, posix.code == .ENOSPC || posix.code == .EDQUOT {
+            return true
+        }
+        if let dbError = error as? DatabaseError, dbError.resultCode == .SQLITE_FULL {
+            return true
+        }
+        let nsError = error as NSError
+        if nsError.domain == NSCocoaErrorDomain && nsError.code == NSFileWriteOutOfSpaceError {
+            return true
+        }
+        if nsError.domain == NSPOSIXErrorDomain
+            && (nsError.code == Int(ENOSPC) || nsError.code == Int(EDQUOT)) {
+            return true
+        }
+        if let underlying = nsError.userInfo[NSUnderlyingErrorKey] as? any Error,
+           isOutOfSpace(underlying) {
+            return true
+        }
+        if let multiple = nsError.userInfo[NSMultipleUnderlyingErrorsKey] as? [any Error],
+           multiple.contains(where: isOutOfSpace) {
+            return true
+        }
+        return false
     }
 
     private func downloadOne(assetId: String, runId: Int64?) async -> ItemOutcome {
@@ -366,10 +412,12 @@ struct DownloadEngine: Sendable {
             }
         }
 
+        var wroteFiles = false
         do {
             // Both sizes: the grid stays fast on 250 px, the viewer stays sharp on 1440 px.
             let preview = try await client.thumbnail(assetId: assetId, size: .preview)
             let thumbnail = try await client.thumbnail(assetId: assetId, size: .thumbnail)
+            wroteFiles = true
             try fileStore.write(preview, assetId: assetId, month: month, size: .preview)
             try fileStore.write(thumbnail, assetId: assetId, month: month, size: .thumbnail)
 
@@ -417,18 +465,26 @@ struct DownloadEngine: Sendable {
             )
             return ItemOutcome(assetId: assetId, bytes: 0, error: "no longer on the server")
         } catch let error as ImmichError where error.isTransport {
+            if wroteFiles { fileStore.remove(assetId: assetId, month: month) }
             // A tunnel, a dead Wi-Fi or the run being stopped. The file goes back in the queue
             // as it was: three seconds underground must not park a whole month as failed.
+            // Written from an uncancelled Task so GRDB does not reject the rollback on Pause.
             let text = error.errorDescription ?? "\(error)"
-            try? await database.writer.write { db in
-                guard var copy = try LocalCopy.fetchOne(db, key: assetId) else { return }
-                copy.state = .queued
-                copy.lastError = text
-                copy.updatedAt = dateSource.now()
-                try copy.update(db)
-            }
+            await requeueUnchanged(assetId: assetId, error: text)
             return ItemOutcome(assetId: assetId, bytes: 0, error: text, unreached: true)
+        } catch is CancellationError {
+            if wroteFiles { fileStore.remove(assetId: assetId, month: month) }
+            await requeueUnchanged(assetId: assetId, error: nil)
+            return ItemOutcome(assetId: assetId, bytes: 0, error: nil, unreached: true)
+        } catch where Self.isOutOfSpace(error) {
+            // The disk filled up before the reserve guard could stop us. Clean up any half-written
+            // pair, leave the file queued (never parked as failed), and signal the pass to pause.
+            if wroteFiles { fileStore.remove(assetId: assetId, month: month) }
+            let text = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
+            await requeueUnchanged(assetId: assetId, error: text)
+            return ItemOutcome(assetId: assetId, bytes: 0, error: text, outOfSpace: true)
         } catch {
+            if wroteFiles { fileStore.remove(assetId: assetId, month: month) }
             let text = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
             let parked = try? await database.writer.write { db -> Bool in
                 guard var copy = try LocalCopy.fetchOne(db, key: assetId) else { return false }
@@ -447,6 +503,21 @@ struct DownloadEngine: Sendable {
             }
             return ItemOutcome(assetId: assetId, bytes: 0, error: text)
         }
+    }
+
+    /// Return a copy to `queued` without incrementing attempts or parking it, from a fresh Task
+    /// so cancellation of the enclosing download task does not make GRDB refuse the write.
+    private func requeueUnchanged(assetId: String, error: String?) async {
+        let (database, now) = (database, dateSource.now())
+        await Task {
+            try? await database.writer.write { db in
+                guard var copy = try LocalCopy.fetchOne(db, key: assetId) else { return }
+                copy.state = .queued
+                if let error { copy.lastError = error }
+                copy.updatedAt = now
+                try copy.update(db)
+            }
+        }.value
     }
 
     // MARK: - Bookkeeping
@@ -501,59 +572,64 @@ struct DownloadEngine: Sendable {
     }
 
     /// One summary line per run, plus the run row. Never a line per file. A month whose queue ran
-    /// dry is synced as of now; what it holds is read off its copies, not written down here.
+    /// dry with nothing left queued, downloading, or parked is synced as of now; what it holds is
+    /// read off its copies, not written down here. Runs in an uncancelled Task so a paused run
+    /// still persists its run outcome and log line.
     private func finish(_ report: Report, runId: Int64?, months: [MonthKey]) async {
         let now = dateSource.now()
-        try? await database.writer.write { db in
-            try db.execute(
-                sql: """
-                    UPDATE scope SET lastSyncAt = ?
-                    WHERE month IN \(months.sqlPlaceholders)
-                    AND NOT EXISTS (
-                        SELECT 1 FROM localCopy c JOIN asset a ON a.id = c.assetId
-                        WHERE c.state IN ('queued', 'downloading') AND c.failed = 0
-                        AND a.scopeMonth = scope.month
-                    )
-                    """,
-                arguments: StatementArguments([now]) + months.sqlArguments
+        await Task {
+            try? await self.database.writer.write { db in
+                try db.execute(
+                    sql: """
+                        UPDATE scope SET lastSyncAt = ?
+                        WHERE month IN \(months.sqlPlaceholders)
+                        AND NOT EXISTS (
+                            SELECT 1 FROM localCopy c JOIN asset a ON a.id = c.assetId
+                            WHERE c.state IN ('queued', 'downloading')
+                            AND a.missingSince IS NULL
+                            AND a.scopeMonth = scope.month
+                        )
+                        """,
+                    arguments: StatementArguments([now]) + months.sqlArguments
+                )
+            }
+
+            guard let runId else { return }
+            let outcome: SyncOutcome
+            let level: LogLevel
+            switch report.outcome {
+            case .finished:
+                outcome = report.failed > 0 ? .failed : .succeeded
+                level = report.failed > 0 ? .warn : .ok
+            case .pausedForStorage, .refusedForStorage:
+                outcome = .paused
+                level = .bad
+            case .cancelled:
+                outcome = .cancelled
+                level = .warn
+            case .waitingForNetwork:
+                outcome = .paused
+                level = .warn
+            case .failed:
+                outcome = .failed
+                level = .bad
+            }
+
+            try? await self.repository.finishRun(
+                runId,
+                outcome: outcome,
+                queued: report.queued,
+                done: report.done,
+                failed: report.failed,
+                bytes: report.bytes,
+                detail: report.reason
             )
-        }
 
-        guard let runId else { return }
-        let outcome: SyncOutcome
-        let level: LogLevel
-        switch report.outcome {
-        case .finished:
-            outcome = report.failed > 0 ? .failed : .succeeded
-            level = report.failed > 0 ? .warn : .ok
-        case .pausedForStorage, .refusedForStorage:
-            outcome = .paused
-            level = .bad
-        case .cancelled:
-            outcome = .cancelled
-            level = .warn
-        case .waitingForNetwork:
-            outcome = .paused
-            level = .warn
-        case .failed:
-            outcome = .failed
-            level = .bad
-        }
-
-        try? await repository.finishRun(
-            runId,
-            outcome: outcome,
-            queued: report.queued,
-            done: report.done,
-            failed: report.failed,
-            bytes: report.bytes,
-            detail: report.reason
-        )
-
-        var message = "Download run: \(report.done) of \(report.queued) preview(s), \(ByteText.short(report.bytes))"
-        if report.failed > 0 { message += ", \(report.failed) failed" }
-        if let reason = report.reason { message += " — \(reason)" }
-        await repository.log(level, message, runId: runId, summary: true)
+            var message = "Download run: \(report.done) of \(report.queued) preview(s), \(ByteText.short(report.bytes))"
+            if report.failed > 0 { message += ", \(report.failed) failed" }
+            if let reason = report.reason { message += " — \(reason)" }
+            await self.repository.log(level, message, runId: runId, summary: true)
+        }.value
     }
 }
 

@@ -49,6 +49,19 @@ struct ScopeSummary: Sendable, Equatable, Identifiable, FetchableRecord, Decodab
 
     var isFullyLocal: Bool { reviewableCount > 0 && localCount >= reviewableCount }
 
+    /// Unreviewed, still-on-server photos that are not on this phone (queued, failed, or never
+    /// downloaded). Reviewed photos whose previews were tidied away are excluded so a tidied
+    /// month with one newly arrived preview is not mistaken for a half-downloaded month.
+    var missingUnreviewedCount: Int {
+        max(0, reviewableCount - reviewedCount - unreviewedLocalCount)
+    }
+
+    /// Some previews are here, while other previews of the month are still queued, failed, or
+    /// missing from this device.
+    var isPartiallyLocal: Bool {
+        localCount > 0 && (queuedCount > 0 || failedCount > 0 || missingUnreviewedCount > 0)
+    }
+
     /// Every photo of the month that is still on the server has been looked at.
     var isFullyLookedAt: Bool { reviewableCount > 0 && reviewedCount >= reviewableCount }
 
@@ -91,10 +104,14 @@ struct ScopeSummary: Sendable, Equatable, Identifiable, FetchableRecord, Decodab
                 WHERE a.scopeMonth = s.month AND c.state = 'local'
                 AND a.missingSince IS NULL AND a.reviewedAt IS NULL) AS unreviewedLocalCount,
             (SELECT COUNT(*) FROM asset a JOIN localCopy c ON c.assetId = a.id
-                WHERE a.scopeMonth = s.month AND c.state = 'queued' AND c.failed = 0) AS queuedCount,
+                WHERE a.scopeMonth = s.month AND c.state IN ('queued', 'downloading')
+                AND c.failed = 0 AND a.missingSince IS NULL) AS queuedCount,
             (SELECT COUNT(*) FROM asset a JOIN localCopy c ON c.assetId = a.id
-                WHERE a.scopeMonth = s.month AND c.failed = 1) AS failedCount,
-            (SELECT COUNT(*) FROM asset a WHERE a.scopeMonth = s.month AND a.reviewedAt IS NOT NULL) AS reviewedCount,
+                WHERE a.scopeMonth = s.month AND c.failed = 1
+                AND a.missingSince IS NULL) AS failedCount,
+            (SELECT COUNT(*) FROM asset a
+                WHERE a.scopeMonth = s.month AND a.reviewedAt IS NOT NULL
+                AND a.missingSince IS NULL) AS reviewedCount,
             (SELECT COUNT(*) FROM asset a LEFT JOIN verdict v ON v.assetId = a.id
                 WHERE a.scopeMonth = s.month
                 AND (CASE WHEN v.value IS NULL THEN a.serverFavorite ELSE (v.value = 'favourite') END)) AS favouriteCount,

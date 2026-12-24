@@ -125,8 +125,18 @@ final class GridViewModel {
         let reviewed = summary?.reviewedCount ?? photos.count(where: \.isReviewed)
         let hearted = summary?.favouriteCount ?? photos.count(where: \.isFavourite)
         let counts = "\(Plural.photos(total)) · \(reviewed) looked at · \(Plural.hearts(hearted))"
-        guard !arriving.isEmpty else { return counts }
-        return counts + "\n\(photos.count) of \(photos.count + arriving.count) here · dashed squares are still on their way"
+        if !arriving.isEmpty {
+            return counts + "\n\(photos.count) of \(photos.count + arriving.count) here · dashed squares are still on their way"
+        }
+        if let summary, summary.isPartiallyLocal {
+            let reviewable = max(summary.reviewableCount, photos.count)
+            if summary.failedCount > 0 {
+                return counts + "\n\(photos.count) of \(reviewable) here · \(Plural.previews(summary.failedCount)) failed to download"
+            }
+            let missing = max(0, reviewable - photos.count)
+            return counts + "\n\(photos.count) of \(reviewable) here · \(missing) not downloaded yet"
+        }
+        return counts
     }
 
     /// While the month is still coming down: the photos that are here and not looked at, so

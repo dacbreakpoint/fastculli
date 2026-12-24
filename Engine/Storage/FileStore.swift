@@ -4,10 +4,13 @@ import Foundation
 /// from backup.
 struct FileStore: Sendable {
     let root: URL
+    /// Optional hook for tests to simulate disk-full write errors without filling a real volume.
+    var writeOverride: (@Sendable (Data, URL) throws -> Void)?
     private var fileManager: FileManager { FileManager.default }
 
-    init(root: URL) {
+    init(root: URL, writeOverride: (@Sendable (Data, URL) throws -> Void)? = nil) {
         self.root = root
+        self.writeOverride = writeOverride
     }
 
     /// The app's store: `Application Support/Previews`, kept out of iCloud backup.
@@ -55,12 +58,33 @@ struct FileStore: Sendable {
         fileManager.fileExists(atPath: url(assetId: assetId, month: month, size: size).path)
     }
 
+    /// True when the file exists on disk and contains at least one byte (guards against empty
+    /// truncated files left behind by a crash or full disk).
+    func isUsable(assetId: String, month: MonthKey, size: ImmichClient.ThumbnailSize) -> Bool {
+        let fileURL = url(assetId: assetId, month: month, size: size)
+        guard fileManager.fileExists(atPath: fileURL.path) else { return false }
+        let values = try? fileURL.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey])
+        return values?.isRegularFile == true && (values?.fileSize ?? 0) > 0
+    }
+
     func write(_ data: Data, assetId: String, month: MonthKey, size: ImmichClient.ThumbnailSize) throws {
         let directory = monthDirectory(month)
         if !fileManager.fileExists(atPath: directory.path) {
             try fileManager.createDirectory(at: directory, withIntermediateDirectories: true)
         }
-        try data.write(to: url(assetId: assetId, month: month, size: size), options: .atomic)
+        let destination = url(assetId: assetId, month: month, size: size)
+        if let writeOverride {
+            try writeOverride(data, destination)
+        } else {
+            try data.write(to: destination, options: .atomic)
+        }
+    }
+
+    /// Remove any files written for one asset (e.g. cleaning up a partial pair after a failed write).
+    func remove(assetId: String, month: MonthKey) {
+        for size in ImmichClient.ThumbnailSize.allCases {
+            try? fileManager.removeItem(at: url(assetId: assetId, month: month, size: size))
+        }
     }
 
     /// Delete every file of one month. Returns the bytes freed.

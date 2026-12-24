@@ -432,6 +432,41 @@ final class SyncCoordinatorTests: EngineTestCase {
         )
         XCTAssertFalse(sync.state.busy)
     }
+
+    // MARK: - Tight storage across multiple months
+
+    func testResumeFinishesAPartialMonthThatFitsWhenAnotherQueuedMonthDoesNot() async throws {
+        // Two months queued: `thisMonth` already has 7 of 10 previews here (only 3 left ≈ 840 KB);
+        // `lastMonth` has 0 of 50 here (50 left ≈ 14 MB). Give the device ~5 MB usable above the
+        // reserve so `thisMonth` fits on its own while the combined 53-photo batch does not.
+        try await queue(thisMonth, count: 10)
+        try await queue(lastMonth, count: 50)
+        // Land 7 previews of `thisMonth` first while plenty of room exists.
+        let landedIds = (0..<7).map { String(format: "2026-09-%02d", $0) }
+        for id in landedIds {
+            try fileStore.write(Data(repeating: 1, count: 40_000), assetId: id, month: thisMonth, size: .preview)
+            try fileStore.write(Data(repeating: 2, count: 6_000), assetId: id, month: thisMonth, size: .thumbnail)
+        }
+        try await database.writer.write { db in
+            for id in landedIds {
+                try db.execute(
+                    sql: "UPDATE localCopy SET state = 'local', previewBytes = 40000, thumbnailBytes = 6000 WHERE assetId = ?",
+                    arguments: [id]
+                )
+            }
+        }
+        space.freeBytes = space.reserveBytes + 5_000_000
+
+        let sync = coordinator()
+        await sync.resume()
+
+        let thisLocal = try await count(.local, in: thisMonth)
+        let lastLocal = try await count(.local, in: lastMonth)
+        let lastQueued = try await count(.queued, in: lastMonth)
+        XCTAssertEqual(thisLocal, 10, "the partial month that fit finished instead of being blocked by the bigger month")
+        XCTAssertEqual(lastLocal, 0)
+        XCTAssertEqual(lastQueued, 50, "the month that did not fit stayed queued")
+    }
 }
 
 /// Background time that never runs out on its own: `expire()` is iOS asking for it back.

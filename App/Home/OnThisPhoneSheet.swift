@@ -142,8 +142,15 @@ struct OnThisPhoneSheet: View {
                 return "\(name): \(local) of \(total) here. The rest continues in the background."
             case .waiting(let local, let total, _, let reason):
                 return "\(name): \(local) of \(total) here. The rest \(reason.resumes.lowercasedFirst)"
-            case .paused(let local, let total):
-                return "\(name): \(local) of \(total) here, paused."
+            case .paused(let local, let total, let cause):
+                switch cause {
+                case .storage:
+                    return "\(name): \(local) of \(total) here, paused for storage."
+                case .failed(let count):
+                    return "\(name): \(local) of \(total) here, \(Plural.previews(count)) failed."
+                case .incomplete:
+                    return "\(name): \(local) of \(total) here, paused."
+                }
             default:
                 return "\(name) is queued."
             }
